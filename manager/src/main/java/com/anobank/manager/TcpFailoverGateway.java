@@ -21,7 +21,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Single public Minecraft TCP listener with PaperProxy -> Limbo failover.
@@ -44,6 +47,16 @@ final class TcpFailoverGateway implements AutoCloseable {
     private final InetSocketAddress limboAddress;
     private final List<Cidr> trustedProxyCidrs;
     private final Runnable limboStarter;
+    private final Runnable limboStopper;
+    private final Object limboLifecycleLock = new Object();
+    private final AtomicInteger activeLimboConnections = new AtomicInteger();
+    private final java.util.concurrent.ScheduledExecutorService limboIdleScheduler =
+            Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "anobank-limbo-idle-stop");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private ScheduledFuture<?> limboIdleStop;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean paperProxyDraining = new AtomicBoolean(true);
     private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
@@ -55,12 +68,14 @@ final class TcpFailoverGateway implements AutoCloseable {
     TcpFailoverGateway(String bindHost, int publicPort,
                       String paperProxyHost, int paperProxyPort,
                       String limboHost, int limboPort,
-                      List<String> trustedProxyCidrs, Runnable limboStarter) throws IOException {
+                      List<String> trustedProxyCidrs, Runnable limboStarter,
+                      Runnable limboStopper) throws IOException {
         this.bindAddress = InetAddress.getByName(bindHost);
         this.publicPort = publicPort;
         this.paperProxyAddress = new InetSocketAddress(InetAddress.getByName(paperProxyHost), paperProxyPort);
         this.limboAddress = new InetSocketAddress(InetAddress.getByName(limboHost), limboPort);
         this.limboStarter = java.util.Objects.requireNonNull(limboStarter, "limboStarter");
+        this.limboStopper = java.util.Objects.requireNonNull(limboStopper, "limboStopper");
         if (publicPort < 1 || publicPort > 65535 || paperProxyPort < 1 || paperProxyPort > 65535
                 || limboPort < 1 || limboPort > 65535) {
             throw new IllegalArgumentException("Gateway ports must be between 1 and 65535.");
@@ -130,6 +145,7 @@ final class TcpFailoverGateway implements AutoCloseable {
     }
 
     private void handleClient(Socket client) {
+        boolean limboSession = false;
         try {
             ClientAddress clientAddress = normalizeIncomingProxyHeader(client);
             client.setSoTimeout(0);
@@ -150,12 +166,8 @@ final class TcpFailoverGateway implements AutoCloseable {
             }
 
             if (backend == null) {
-                try {
-                    limboStarter.run();
-                } catch (RuntimeException startError) {
-                    System.err.println("[gateway] Limbo start request failed: " + safeMessage(startError));
-                    return;
-                }
+                if (!beginLimboSession()) return;
+                limboSession = true;
                 backend = connectLimboWhenReady();
                 if (backend == null) {
                     System.err.println("[gateway] Limbo did not become ready after the failover start request.");
@@ -174,6 +186,49 @@ final class TcpFailoverGateway implements AutoCloseable {
             closeQuietly(client);
             openSockets.remove(client);
             openSockets.removeIf(Socket::isClosed);
+            if (limboSession) endLimboSession();
+        }
+    }
+
+    private boolean beginLimboSession() {
+        synchronized (limboLifecycleLock) {
+            if (limboIdleStop != null) {
+                limboIdleStop.cancel(false);
+                limboIdleStop = null;
+            }
+            try {
+                limboStarter.run();
+                activeLimboConnections.incrementAndGet();
+                return true;
+            } catch (RuntimeException startError) {
+                System.err.println("[gateway] Limbo start request failed: " + safeMessage(startError));
+                return false;
+            }
+        }
+    }
+
+    private void endLimboSession() {
+        synchronized (limboLifecycleLock) {
+            int remaining = activeLimboConnections.decrementAndGet();
+            if (remaining < 0) {
+                activeLimboConnections.set(0);
+                System.err.println("[gateway] Limbo connection counter underflow was corrected.");
+                return;
+            }
+            if (remaining == 0 && running.get()) {
+                if (limboIdleStop != null) limboIdleStop.cancel(false);
+                limboIdleStop = limboIdleScheduler.schedule(() -> {
+                    synchronized (limboLifecycleLock) {
+                        limboIdleStop = null;
+                        if (!running.get() || activeLimboConnections.get() != 0) return;
+                        try {
+                            limboStopper.run();
+                        } catch (RuntimeException stopError) {
+                            System.err.println("[gateway] Limbo idle stop failed: " + safeMessage(stopError));
+                        }
+                    }
+                }, 45, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -374,6 +429,11 @@ final class TcpFailoverGateway implements AutoCloseable {
     @Override
     public void close() {
         if (!running.compareAndSet(true, false)) return;
+        synchronized (limboLifecycleLock) {
+            if (limboIdleStop != null) limboIdleStop.cancel(false);
+            limboIdleStop = null;
+        }
+        limboIdleScheduler.shutdownNow();
         try { if (listener != null) listener.close(); } catch (IOException ignored) { }
         openSockets.forEach(TcpFailoverGateway::closeQuietly);
         workers.shutdownNow();

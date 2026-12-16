@@ -4,7 +4,7 @@
 
 Keep ANOBank Manager as the host process and PaperProxy/Limbo as separately managed processes for now. PaperProxy and Limbo are not currently lifecycle-safe libraries: they own console loops, shutdown hooks, and process-exit paths. A classloader boundary does not catch `System.exit`, and a bytecode guard alone does not replace their startup/shutdown APIs.
 
-This revision keeps PaperProxy as the auto-start service, starts Limbo only when the gateway actually needs the failover backend, and lowers the manager-generated default heap caps. The generated PaperProxy script uses 128 MB initial / 768 MB maximum heap; Limbo uses 64 MB / 256 MB. Existing custom `paperproxy/start.sh` files are preserved. These are heap settings only; native memory and OS use must still be monitored.
+This revision keeps PaperProxy as the auto-start service, starts Limbo only when the gateway actually needs the failover backend, stops it 45 seconds after the last fallback connection closes, and lowers the manager-generated default heap caps. The generated PaperProxy script uses 128 MB initial / 768 MB maximum heap; Limbo uses 64 MB / 256 MB. Existing custom `paperproxy/start.sh` files are preserved. These are heap settings only; native memory and OS use must still be monitored.
 
 A future single-JVM design should wait until both upstream projects expose explicit `start(HostContext)`, `stop()`, and termination-future APIs that never call `System.exit`, never own the host console, and do not register their own JVM shutdown hooks. Do not publish third-party source into this public repository.
 

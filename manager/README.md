@@ -13,7 +13,7 @@ Build output: `manager/build/libs/ANOBank-PaperProxy-Manager.jar`.
 - Limbo JAR: `/home/container/limbo.jar`.
 - PaperProxy plugins: `/home/container/paperproxy/plugins/`.
 
-The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. If TCPShield Proxy Protocol v2 is disabled, the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled, configure the official TCPShield source CIDRs so the gateway can verify and consume the header.
+The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. It is stopped 45 seconds after its last active fallback relay closes; a new fallback connection cancels the pending stop. If TCPShield Proxy Protocol v2 is disabled, the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled, configure the official TCPShield source CIDRs so the gateway can verify and consume the header.
 
 ## HidenCloud main process
 
@@ -137,7 +137,7 @@ JDA slash commands are not included in this build. The file journal is the curre
 
 ## 2 GB host profile
 
-The manager-generated PaperProxy start script now defaults to `-Xms128M -Xmx768M`. It only migrates the previous manager-generated default; administrator-customized `paperproxy/start.sh` files are preserved. Limbo defaults to `-Xms64M -Xmx256M` and is started on demand after failover. These are heap caps, not a guarantee of total process memory: native memory, metaspace, thread stacks, the OS, and the host panel still need headroom. Monitor actual process RSS and adjust conservatively.
+The manager-generated PaperProxy start script now defaults to `-Xms128M -Xmx768M`. It only migrates the previous manager-generated default; administrator-customized `paperproxy/start.sh` files are preserved. Limbo defaults to `-Xms64M -Xmx256M`, starts on demand after failover, and stops 45 seconds after its last active fallback relay closes. These are heap caps, not a guarantee of total process memory: native memory, metaspace, thread stacks, the OS, and the host panel still need headroom. Monitor actual process RSS and adjust conservatively.
 
 Set `anobank.manager.limbo.auto-start=true` only if you deliberately want Limbo running continuously.
 

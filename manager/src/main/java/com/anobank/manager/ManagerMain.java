@@ -64,7 +64,8 @@ public final class ManagerMain {
         setting("anobank.manager.gateway.limbo-host", "127.0.0.1"),
         intSetting("anobank.manager.gateway.limbo-port", 30000, 1, 65535),
         trustedTcpShieldCidrs,
-        this::startLimboForFailover);
+        this::startLimboForFailover,
+        this::stopLimboAfterIdle);
 
     // Remote management uses the single append-only manager-console.txt journal.
 
@@ -100,6 +101,14 @@ public final class ManagerMain {
       limbo.start(null, null);
     } catch (IOException exception) {
       throw new IllegalStateException("Could not start Limbo for gateway failover.", exception);
+    }
+  }
+
+  private void stopLimboAfterIdle() {
+    ManagedService limbo = services.get("limbo");
+    if (limbo != null && limbo.isRunning()) {
+      limbo.stop();
+      System.out.println("[manager] stopped idle Limbo failover service.");
     }
   }
 
