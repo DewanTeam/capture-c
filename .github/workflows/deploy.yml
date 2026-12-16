@@ -31,17 +31,17 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: discord-bot/package-lock.json
       - name: Install bot dependencies
         run: npm install --no-audit --no-fund
       - name: Check JavaScript syntax
         run: npm run check
       - name: Run bot storage tests
         run: npm test
-      - name: Check Worker JavaScript syntax
+      - name: Check Worker JavaScript syntax and tests
         working-directory: motd-worker
-        run: node --check src/index.js
+        run: |
+          node --check src/index.js
+          node --test test/*.test.js
 
   build:
     name: Build with Java 25 and Gradle Wrapper
