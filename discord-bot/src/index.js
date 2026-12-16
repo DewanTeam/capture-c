@@ -7,6 +7,9 @@ import {
   ChannelType,
   Client,
   EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   GatewayIntentBits,
   Partials,
   PermissionFlagsBits,
@@ -80,6 +83,8 @@ function isModerator(interaction) {
 }
 
 async function setupChannels(guild) {
+  await guild.roles.fetch();
+  const botMember = guild.members.me || await guild.members.fetchMe();
   const existingCategory = guild.channels.cache.find(
     channel => channel.type === ChannelType.GuildCategory && channel.name === "ANOBank"
   );
@@ -100,9 +105,13 @@ async function setupChannels(guild) {
         id: guild.roles.everyone.id,
         deny: [PermissionFlagsBits.ViewChannel]
       });
+      permissionOverwrites.push({
+        id: botMember.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.EmbedLinks]
+      });
       for (const role of guild.roles.cache.values()) {
         if (role.id !== guild.roles.everyone.id &&
-            (role.permissions.has(PermissionFlagsBits.Administrator) || role.permissions.has(PermissionFlagsBits.ManageGuild))) {
+            (MODERATOR_ROLE_IDS.has(role.id) || role.permissions.has(PermissionFlagsBits.Administrator) || role.permissions.has(PermissionFlagsBits.ManageGuild))) {
           permissionOverwrites.push({
             id: role.id,
             allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory]
@@ -175,6 +184,13 @@ function moderationRow(id, disabled = false) {
   );
 }
 
+function manualReviewRow(id) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("motd:edit:" + id).setLabel("Enter safe rewrite").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("motd:reject:" + id).setLabel("Reject").setStyle(ButtonStyle.Danger)
+  );
+}
+
 async function createSuggestionCard(guild, suggestion) {
   if (suggestion.status === "review") {
     await sendPrivateReview(guild, suggestion, "AI could not safely approve a public candidate.");
@@ -206,7 +222,7 @@ async function sendPrivateReview(guild, suggestion, note) {
     .setTimestamp(new Date(suggestion.created_at));
   const message = await target.send({
     embeds: [embed],
-    components: suggestion.candidate_text ? [moderationRow(suggestion.id)] : []
+    components: suggestion.candidate_text ? [moderationRow(suggestion.id)] : [manualReviewRow(suggestion.id)]
   });
   store.setMessageId(suggestion.id, "review_message_id", message.id);
   return message;
@@ -230,19 +246,31 @@ async function addCandidate(guild, input, result) {
   return store.getSuggestion(id);
 }
 
-async function notifyReviewFailure(guild, text) {
-  try {
-    const review = await getTextChannel(guild, "review");
-    await review.send({ content: text.slice(0, 1800) });
-  } catch (error) {
-    console.error("Could not notify moderators:", error.message);
-  }
+async function saveForManualReview(guild, input, note) {
+  const suggestion = store.createSuggestion({
+    id: crypto.randomUUID(),
+    guildId: guild.id,
+    submitterId: input.submitterId,
+    sourceType: input.sourceType,
+    sourceChannelId: input.sourceChannelId,
+    sourceMessageId: input.sourceMessageId,
+    originalText: input.originalText,
+    candidateText: null,
+    status: "review"
+  });
+  await sendPrivateReview(guild, suggestion, note);
+  return suggestion;
 }
 
 async function onSuggestionMessage(message) {
   if (message.author.bot || message.webhookId) return;
   const text = message.content.trim();
-  await message.delete().catch(() => null);
+  const deleted = await message.delete().then(() => true).catch(() => false);
+  if (!deleted) {
+    const reply = await message.channel.send("The bot could not remove the original message, so this submission was not accepted. Please contact a moderator.");
+    setTimeout(() => reply.delete().catch(() => null), 15_000).unref?.();
+    return;
+  }
 
   if (!text || text.length > 280) {
     const reply = await message.channel.send("MOTD suggestions must be text between 1 and 280 characters.");
@@ -274,9 +302,20 @@ async function onSuggestionMessage(message) {
       setTimeout(() => reply.delete().catch(() => null), 12_000).unref?.();
     }
   } catch (error) {
-    await notifyReviewFailure(message.guild, `MOTD moderation service unavailable. No candidate was published. Submitter: ${message.author.id}. Error: ${error.message}`);
-    const reply = await message.channel.send("MOTD review is temporarily unavailable. Please try again later.");
+    try {
+      await saveForManualReview(message.guild, {
+        submitterId: message.author.id,
+        sourceType: "player",
+        sourceChannelId: message.channelId,
+        sourceMessageId: message.id,
+        originalText: text
+      }, "AI moderation service unavailable. No candidate was made public. A moderator can enter a safe rewrite.");
+    } catch (reviewError) {
+      console.error("Could not persist failed MOTD submission:", reviewError.message);
+    }
+    const reply = await message.channel.send("MOTD review is temporarily unavailable. Your submission was held privately for moderators.");
     setTimeout(() => reply.delete().catch(() => null), 12_000).unref?.();
+    console.error("MOTD moderation failed:", error.message);
   }
 }
 
@@ -319,7 +358,18 @@ async function onStarboardReaction(reaction, user) {
       store.setMessageId(suggestion.id, "starboard_message_id", boardMessage.id);
     }
   } catch (error) {
-    await notifyReviewFailure(message.guild, `Starboard item ${safeUrl} could not be moderated. It was not mirrored or proposed as an MOTD. Error: ${error.message}`);
+    try {
+      await saveForManualReview(message.guild, {
+        submitterId: message.author.id,
+        sourceType: "starboard",
+        sourceChannelId: message.channelId,
+        sourceMessageId: message.id,
+        originalText
+      }, "AI moderation was unavailable for this Starboard message. A moderator can enter a safe rewrite. Source: " + safeUrl);
+    } catch (reviewError) {
+      console.error("Could not persist failed Starboard item:", reviewError.message);
+    }
+    console.error("Starboard moderation failed:", error.message);
   }
 }
 
@@ -360,6 +410,26 @@ async function handleButton(interaction) {
     await interaction.reply({ content: `Vote recorded. ▲ ${result.suggestion.upvotes} · ▼ ${result.suggestion.downvotes}`, ephemeral: true });
     await updateSuggestionCard(interaction.guild, result.suggestion, false);
     await reviewVote(interaction.guild, result.suggestion);
+    return;
+  }
+
+  if (action === "edit") {
+    if (!isModerator(interaction)) {
+      await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
+      return;
+    }
+    const modal = new ModalBuilder()
+      .setCustomId("motd:edit-submit:" + id)
+      .setTitle("Provide a safe MOTD rewrite");
+    const field = new TextInputBuilder()
+      .setCustomId("candidate")
+      .setLabel("Safe MOTD (max 140 characters)")
+      .setStyle(TextInputStyle.Short)
+      .setMinLength(1)
+      .setMaxLength(140)
+      .setRequired(true);
+    modal.addComponents(new ActionRowBuilder().addComponents(field));
+    await interaction.showModal(modal);
     return;
   }
 
@@ -416,6 +486,52 @@ client.on("messageReactionAdd", async (reaction, user) => {
   }
 });
 
+
+async function handleEditModal(interaction) {
+  const id = interaction.customId.split(":")[2];
+  const suggestion = store.getSuggestion(id);
+  if (!suggestion || suggestion.guild_id !== interaction.guildId) {
+    await interaction.reply({ content: "That suggestion does not exist.", ephemeral: true });
+    return;
+  }
+  if (!isModerator(interaction)) {
+    await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
+    return;
+  }
+  const candidate = interaction.fields.getTextInputValue("candidate").trim();
+  await interaction.deferReply({ ephemeral: true });
+  try {
+    const result = await moderation.moderate(candidate);
+    if (result.decision !== "allow" && result.decision !== "rewrite") {
+      await interaction.editReply("The Worker could not approve this rewrite. The item remains private for another edit or rejection.");
+      return;
+    }
+    const updated = store.setStatus(id, "awaiting_moderator", { candidateText: result.text });
+    const channel = await getTextChannel(interaction.guild, "review");
+    const message = updated.review_message_id
+      ? await channel.messages.fetch(updated.review_message_id).catch(() => null)
+      : null;
+    if (message) {
+      const embed = new EmbedBuilder()
+        .setColor(0x2563EB)
+        .setTitle("Safe rewrite ready for approval")
+        .setDescription(result.text)
+        .addFields(
+          { name: "Original submission (private)", value: updated.original_text.slice(0, 1024) },
+          { name: "Submitter ID", value: updated.submitter_id, inline: true },
+          { name: "Suggestion ID", value: updated.id, inline: true }
+        )
+        .setFooter({ text: "Approval performs one final safety check before the live MOTD changes." });
+      await message.edit({ embeds: [embed], components: [moderationRow(id)] });
+    } else {
+      await sendPrivateReview(interaction.guild, updated, "A moderator supplied a rewrite; approve it to publish.");
+    }
+    await interaction.editReply("Rewrite passed the Worker check. It is ready for approval in #motd-review.");
+  } catch (error) {
+    await interaction.editReply("Could not check the rewrite; nothing was published. " + error.message);
+  }
+}
+
 client.on("interactionCreate", async interaction => {
   try {
     if (interaction.isChatInputCommand() && interaction.commandName === "anobank") {
@@ -439,6 +555,10 @@ client.on("interactionCreate", async interaction => {
     }
     if (interaction.isButton() && interaction.customId.startsWith("motd:")) {
       await handleButton(interaction);
+      return;
+    }
+    if (interaction.isModalSubmit() && interaction.customId.startsWith("motd:edit-submit:")) {
+      await handleEditModal(interaction);
     }
   } catch (error) {
     console.error("Interaction failed:", error);
