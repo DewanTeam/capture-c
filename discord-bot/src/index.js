@@ -74,12 +74,16 @@ async function registerCommands() {
   await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, GUILD_ID), { body: commands });
 }
 
-function isModerator(interaction) {
+async function isModerator(interaction) {
   if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
       || interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
-  const roleIds = interaction.member?.roles?.cache?.keys?.() ?? [];
-  for (const roleId of roleIds) if (MODERATOR_ROLE_IDS.has(roleId)) return true;
-  return false;
+
+  const roles = interaction.member?.roles;
+  if (Array.isArray(roles) && roles.some(roleId => MODERATOR_ROLE_IDS.has(roleId))) return true;
+  if (roles?.cache && [...roles.cache.keys()].some(roleId => MODERATOR_ROLE_IDS.has(roleId))) return true;
+
+  const member = await interaction.guild?.members.fetch(interaction.user.id).catch(() => null);
+  return Boolean(member && [...member.roles.cache.keys()].some(roleId => MODERATOR_ROLE_IDS.has(roleId)));
 }
 
 async function setupChannels(guild) {
@@ -414,7 +418,7 @@ async function handleButton(interaction) {
   }
 
   if (action === "edit") {
-    if (!isModerator(interaction)) {
+    if (!(await isModerator(interaction))) {
       await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
       return;
     }
@@ -434,7 +438,7 @@ async function handleButton(interaction) {
   }
 
   if (action === "approve" || action === "reject") {
-    if (!isModerator(interaction)) {
+    if (!(await isModerator(interaction))) {
       await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
       return;
     }
@@ -494,7 +498,7 @@ async function handleEditModal(interaction) {
     await interaction.reply({ content: "That suggestion does not exist.", ephemeral: true });
     return;
   }
-  if (!isModerator(interaction)) {
+  if (!(await isModerator(interaction))) {
     await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
     return;
   }
