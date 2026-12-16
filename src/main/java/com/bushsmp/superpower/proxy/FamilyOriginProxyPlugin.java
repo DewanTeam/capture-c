@@ -8,6 +8,7 @@ import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.player.CookieReceiveEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
+import com.velocitypowered.api.event.proxy.ProxyPingEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
@@ -67,6 +68,7 @@ public final class FamilyOriginProxyPlugin {
     private volatile long requestTimeoutMillis;
     private volatile String fallbackServerName;
     private volatile Map<String, RegisteredServer> allowedServers = Map.of();
+    private volatile MotdOverride motdOverride;
     private ScheduledExecutorService timeoutExecutor;
 
     @Inject
@@ -78,6 +80,7 @@ public final class FamilyOriginProxyPlugin {
 
     @Subscribe
     public void onProxyInitialize(ProxyInitializeEvent event) {
+        motdOverride = MotdOverride.start(logger);
         Properties config;
         try {
             config = loadConfig();
@@ -149,6 +152,12 @@ public final class FamilyOriginProxyPlugin {
 
         logger.info("Family origin routing enabled. Cookie '{}:{}'; accepted backend IDs: {}.",
                 namespace, key, allowedServers.keySet());
+    }
+
+    @Subscribe
+    public void onProxyPing(ProxyPingEvent event) {
+        MotdOverride current = motdOverride;
+        if (current != null) current.apply(event);
     }
 
     @Subscribe
@@ -234,6 +243,10 @@ public final class FamilyOriginProxyPlugin {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         enabled = false;
+        MotdOverride currentMotd = motdOverride;
+        motdOverride = null;
+        if (currentMotd != null) currentMotd.close();
+
         for (Map.Entry<UUID, PendingRequest> entry : new ArrayList<>(pendingRequests.entrySet())) {
             PendingRequest pending = entry.getValue();
             if (pendingRequests.remove(entry.getKey(), pending)

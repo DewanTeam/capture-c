@@ -1,0 +1,19 @@
+{
+  "name": "anobank-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Discord MOTD suggestions, voting, moderation and Starboard integration for ANOBank.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check src/store.js && node --check src/moderation.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "dotenv": "^16.4.7"
+  }
+}
