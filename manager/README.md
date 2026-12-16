@@ -8,12 +8,12 @@ Build output: `manager/build/libs/ANOBank-PaperProxy-Manager.jar`.
 
 - Public listener: HidenCloud allocated port, normally `24633`.
 - PaperProxy: `127.0.0.1:25565`, working directory `/home/container/paperproxy`.
-- Limbo: `127.0.0.1:30000`, working directory `/home/container/limbo`.
+- Limbo: `127.0.0.1:30000`, working directory `/home/container/limbo`; started on demand after PaperProxy failover by default.
 - PaperProxy JAR: `/home/container/paperproxy.jar`.
 - Limbo JAR: `/home/container/limbo.jar`.
 - PaperProxy plugins: `/home/container/paperproxy/plugins/`.
 
-The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway falls back to Limbo. The gateway consumes incoming PROXY v2 metadata before forwarding to Limbo, so Limbo receives a normal Minecraft byte stream.
+The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. If TCPShield Proxy Protocol v2 is disabled, the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled, configure the official TCPShield source CIDRs so the gateway can verify and consume the header.
 
 ## HidenCloud main process
 
@@ -42,17 +42,17 @@ anobank.manager.gateway.paperproxy-port=25565
 anobank.manager.gateway.limbo-host=127.0.0.1
 anobank.manager.gateway.limbo-port=30000
 
-# Start both services automatically.
+# Start PaperProxy automatically; Limbo starts only if the gateway needs failover.
 anobank.manager.paperproxy.auto-start=true
-anobank.manager.limbo.auto-start=true
+anobank.manager.limbo.auto-start=false
 anobank.manager.paperproxy.auto-restart=true
 anobank.manager.limbo.auto-restart=true
 
 # Heap defaults; PaperProxy's custom paperproxy/start.sh remains authoritative.
-anobank.manager.paperproxy.xms=1G
-anobank.manager.paperproxy.xmx=1G
-anobank.manager.limbo.xms=128M
-anobank.manager.limbo.xmx=512M
+anobank.manager.paperproxy.xms=128M
+anobank.manager.paperproxy.xmx=768M
+anobank.manager.limbo.xms=64M
+anobank.manager.limbo.xmx=256M
 
 # Use the branch to install from during development. Change to main after PR #1 is merged.
 anobank.manager.companion.branch=feature/superpower-plugin
@@ -69,20 +69,20 @@ Equivalent settings can be provided as JVM arguments, for example:
 java -Danobank.manager.gateway.port=24633 -Danobank.manager.companion.branch=feature/superpower-plugin -jar ANOBank-PaperProxy-Manager.jar
 ```
 
-The manager reads official TCPShield CIDRs from the setting above. Obtain the current list from the TCPShield panel/documentation and update it when their ranges change. TCPShield's Proxy Protocol v2 option must be enabled for the backend set that forwards to this gateway. If an incoming peer address matches a configured TCPShield CIDR, it must send a valid PROXY v2 TCP header; missing or malformed headers from those peers are rejected. An untrusted source attempting to send a PROXY header is also rejected. Ordinary direct clients are accepted without a header.
+With TCPShield Proxy Protocol **OFF**, leave `anobank.manager.gateway.tcpshield-cidrs=` empty. The gateway accepts ordinary TCP and does not expect a PROXY v2 header. For traffic that passes through TCPShield without v2 metadata, the gateway cannot recover the player's original IP; it sees the TCPShield edge address. Direct-to-gateway clients still have their real socket IP.
+
+If you later enable TCPShield Proxy Protocol v2, obtain the current official IPv4/IPv6 source CIDRs from TCPShield and configure them here. Peers in those CIDRs must send valid v2 TCP headers; missing or malformed headers are rejected. Untrusted sources attempting to send a PROXY header are also rejected. Do not use guessed or stale ranges.
 
 ## PaperProxy configuration
 
-The manager converts both verified TCPShield PROXY v2 and ordinary direct connections into PROXY v1 before sending them to PaperProxy. PaperProxy must accept PROXY protocol at its listener. In `velocity.toml`, configure the equivalent top-level setting for your PaperProxy build:
+The gateway sends a normalized PROXY v1 header to PaperProxy for ordinary direct clients and verified TCPShield-v2 clients. Therefore PaperProxy's listener must accept PROXY protocol even when TCPShield's own Proxy Protocol toggle is OFF. In `velocity.toml`, keep:
 
 ```toml
 haproxy-protocol = true
 player-info-forwarding-mode = "none"
 ```
 
-Keep the listener bound to `127.0.0.1:25565` so clients connect through the public multiplexer rather than bypassing it. Confirm the exact key name is supported by the PaperProxy build you run.
-
-The gateway's verified TCPShield mode is compatible with the hybrid design: TCPShield domains arrive with PROXY v2 metadata; direct-to-HidenCloud domains arrive as normal TCP connections. No TCPShield plugin is required in this PROXY-protocol setup. TCPShield documentation states its native PROXY v2 mode is incompatible with its older TCPShield plugin, and that the proxy-protocol toggle and a suitable firewall should be used instead.
+This `haproxy-protocol` setting is only for the local Manager-to-PaperProxy hop. It is not TCPShield's Proxy Protocol setting and it does not enable Velocity modern player-info forwarding. Keep the listener bound to `127.0.0.1:25565` so clients use the public gateway.
 
 ## Single-file command journal
 
@@ -127,13 +127,19 @@ The manager uses Limbo's built-in `stop` console command. The official LOOHP Lim
 
 ## TCPShield notes
 
-TCPShield officially supports Proxy Protocol v2 to forward the original player address. Enable it on the TCPShield backend set and provide the current official proxy CIDR list to the manager. The manager authenticates header origins by source CIDR; the PROXY protocol header itself is not a cryptographic authentication mechanism.
+TCPShield Proxy Protocol v2 is optional. Leave it OFF and keep the trusted CIDR list empty until you decide that original client-IP forwarding through TCPShield is needed. Without v2, the actual client IP is unavailable to the shared gateway for traffic that came through TCPShield. With v2, the gateway authenticates the header source by CIDR; the PROXY header itself is not cryptographic authentication.
 
-Because your topology also allows direct domains, do not apply a blanket firewall rule that blocks all non-TCPShield clients at this shared gateway. The application accepts ordinary direct connections without trusting any client-supplied PROXY metadata.
+Because direct-to-gateway domains are also allowed, do not add a blanket firewall rule that blocks all non-TCPShield clients at this shared listener. The gateway accepts ordinary direct connections without trusting client-supplied PROXY metadata. The separate `player-info-forwarding-mode = "none"` setting remains unchanged.
 
 ## Discord control
 
 JDA slash commands are not included in this build. The file journal is the current supported remote control surface. Its command dispatcher is isolated so a future Discord adapter can call the same allow-listed operations instead of introducing another process-control implementation.
+
+## 2 GB host profile
+
+The manager-generated PaperProxy start script now defaults to `-Xms128M -Xmx768M`. It only migrates the previous manager-generated default; administrator-customized `paperproxy/start.sh` files are preserved. Limbo defaults to `-Xms64M -Xmx256M` and is started on demand after failover. These are heap caps, not a guarantee of total process memory: native memory, metaspace, thread stacks, the OS, and the host panel still need headroom. Monitor actual process RSS and adjust conservatively.
+
+Set `anobank.manager.limbo.auto-start=true` only if you deliberately want Limbo running continuously.
 
 ## Limits
 

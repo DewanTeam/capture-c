@@ -52,6 +52,9 @@ public final class ManagerMain {
     initializeConsoleCursor();
     // Optional settings: JVM -D overrides read-only server.properties, then defaults.
     logRetentionHours = intSetting("anobank.manager.log-retention-hours", 7, 1, 720);
+    addService("paperproxy");
+    addService("limbo");
+
     int gatewayPort = gatewayPort();
     List<String> trustedTcpShieldCidrs = csvSetting("anobank.manager.gateway.tcpshield-cidrs", "");
     gateway = gatewayPort == 0 ? null : new TcpFailoverGateway(
@@ -60,9 +63,8 @@ public final class ManagerMain {
         intSetting("anobank.manager.gateway.paperproxy-port", 25565, 1, 65535),
         setting("anobank.manager.gateway.limbo-host", "127.0.0.1"),
         intSetting("anobank.manager.gateway.limbo-port", 30000, 1, 65535),
-        trustedTcpShieldCidrs);
-    addService("paperproxy");
-    addService("limbo");
+        trustedTcpShieldCidrs,
+        this::startLimboForFailover);
 
     // Remote management uses the single append-only manager-console.txt journal.
 
@@ -83,12 +85,22 @@ public final class ManagerMain {
     Files.createDirectories(cwd.resolve("logs"));
     if (id.equals("paperproxy")) Files.createDirectories(cwd.resolve("plugins"));
 
-    String xms = id.equals("paperproxy") ? heapSetting("anobank.manager.paperproxy.xms", "1G") : heapSetting("anobank.manager.limbo.xms", "128M");
-    String xmx = id.equals("paperproxy") ? heapSetting("anobank.manager.paperproxy.xmx", "1G") : heapSetting("anobank.manager.limbo.xmx", "512M");
+    String xms = id.equals("paperproxy") ? heapSetting("anobank.manager.paperproxy.xms", "128M") : heapSetting("anobank.manager.limbo.xms", "64M");
+    String xmx = id.equals("paperproxy") ? heapSetting("anobank.manager.paperproxy.xmx", "768M") : heapSetting("anobank.manager.limbo.xmx", "256M");
     List<String> jvmArgs = List.of();
     List<String> appArgs = id.equals("limbo") ? List.of("--nogui") : List.of();
     boolean autoRestart = booleanSetting("anobank.manager." + id + ".auto-restart", true);
     services.put(id, new ManagedService(id, jar, cwd, xms, xmx, jvmArgs, appArgs, autoRestart));
+  }
+
+  private void startLimboForFailover() {
+    ManagedService limbo = services.get("limbo");
+    if (limbo == null) throw new IllegalStateException("Limbo service is not configured.");
+    try {
+      limbo.start(null, null);
+    } catch (IOException exception) {
+      throw new IllegalStateException("Could not start Limbo for gateway failover.", exception);
+    }
   }
 
   public static void main(String[] args) throws Exception {
@@ -120,7 +132,8 @@ public final class ManagerMain {
   private void startConfiguredServices() {
     for (String id : List.of("paperproxy", "limbo")) {
       ManagedService s = services.get(id);
-      if (s == null || !booleanSetting("anobank.manager." + id + ".auto-start", true)) continue;
+      boolean defaultAutoStart = "paperproxy".equals(id);
+      if (s == null || !booleanSetting("anobank.manager." + id + ".auto-start", defaultAutoStart)) continue;
       try { s.start(null, null); System.out.println("[manager] started " + id + " (auto-start)"); }
       catch (Exception e) { System.err.println("[manager] could not auto-start " + id + ": " + safeError(e)); }
     }
@@ -731,14 +744,17 @@ public final class ManagerMain {
           if (!existing.contains("-Dterminal.jline=false")) missing.add("-Dterminal.jline=false");
           if (!existing.contains("-Dterminal.ansi=true")) missing.add("-Dterminal.ansi=true");
           if (!existing.contains("-Duser.timezone=Asia/Jakarta")) missing.add("-Duser.timezone=Asia/Jakarta");
+          String migrated = existing.replace("-Xms1G -Xmx1G", "-Xms128M -Xmx768M");
           if (!missing.isEmpty()) {
-            String migrated = existing.replaceFirst("(?m)^exec java ", Matcher.quoteReplacement("exec java " + String.join(" ", missing) + " "));
+            migrated = migrated.replaceFirst("(?m)^exec java ", Matcher.quoteReplacement("exec java " + String.join(" ", missing) + " "));
+          }
+          if (!migrated.equals(existing)) {
             Path temp = startScript.resolveSibling("start.sh.migrate.tmp");
             Files.deleteIfExists(temp);
             Files.writeString(temp, migrated, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             try { Files.move(temp, startScript, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp, startScript, StandardCopyOption.REPLACE_EXISTING); }
-            System.out.println("[manager] updated the previous manager-generated start.sh with missing console/timezone flags; custom scripts were not modified.");
+            System.out.println("[manager] tuned the previous manager-generated start.sh for the 2 GB profile and preserved console/timezone flags; custom scripts were not modified.");
           }
         }
         return; // Preserve administrator edits; only the known prior default is migrated.
@@ -747,7 +763,7 @@ public final class ManagerMain {
           "set -eu\n\n" +
           "# Executed with /home/container/paperproxy as the working directory.\n" +
           "# The JAR stays in /home/container; edit JVM flags on this line.\n" +
-          "exec java -Dterminal.jline=false -Dterminal.ansi=true -Duser.timezone=Asia/Jakarta -Xms1G -Xmx1G -XX:+UseG1GC -XX:G1HeapRegionSize=4M -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:+AlwaysPreTouch -XX:MaxInlineLevel=15 -jar ../paperproxy.jar \"$@\"\n";
+          "exec java -Dterminal.jline=false -Dterminal.ansi=true -Duser.timezone=Asia/Jakarta -Xms128M -Xmx768M -XX:+UseG1GC -XX:G1HeapRegionSize=4M -XX:+UnlockExperimentalVMOptions -XX:+ParallelRefProcEnabled -XX:+AlwaysPreTouch -XX:MaxInlineLevel=15 -jar ../paperproxy.jar \"$@\"\n";
       try {
         Files.writeString(startScript, launch, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         try { Files.setPosixFilePermissions(startScript, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-x---")); }

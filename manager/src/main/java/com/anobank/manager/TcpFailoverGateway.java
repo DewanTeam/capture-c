@@ -43,6 +43,7 @@ final class TcpFailoverGateway implements AutoCloseable {
     private final InetSocketAddress paperProxyAddress;
     private final InetSocketAddress limboAddress;
     private final List<Cidr> trustedProxyCidrs;
+    private final Runnable limboStarter;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean paperProxyDraining = new AtomicBoolean(true);
     private final Set<Socket> openSockets = ConcurrentHashMap.newKeySet();
@@ -54,11 +55,12 @@ final class TcpFailoverGateway implements AutoCloseable {
     TcpFailoverGateway(String bindHost, int publicPort,
                       String paperProxyHost, int paperProxyPort,
                       String limboHost, int limboPort,
-                      List<String> trustedProxyCidrs) throws IOException {
+                      List<String> trustedProxyCidrs, Runnable limboStarter) throws IOException {
         this.bindAddress = InetAddress.getByName(bindHost);
         this.publicPort = publicPort;
         this.paperProxyAddress = new InetSocketAddress(InetAddress.getByName(paperProxyHost), paperProxyPort);
         this.limboAddress = new InetSocketAddress(InetAddress.getByName(limboHost), limboPort);
+        this.limboStarter = java.util.Objects.requireNonNull(limboStarter, "limboStarter");
         if (publicPort < 1 || publicPort > 65535 || paperProxyPort < 1 || paperProxyPort > 65535
                 || limboPort < 1 || limboPort > 65535) {
             throw new IllegalArgumentException("Gateway ports must be between 1 and 65535.");
@@ -148,9 +150,15 @@ final class TcpFailoverGateway implements AutoCloseable {
             }
 
             if (backend == null) {
-                backend = connectBackend(limboAddress);
+                try {
+                    limboStarter.run();
+                } catch (RuntimeException startError) {
+                    System.err.println("[gateway] Limbo start request failed: " + safeMessage(startError));
+                    return;
+                }
+                backend = connectLimboWhenReady();
                 if (backend == null) {
-                    System.err.println("[gateway] neither PaperProxy nor Limbo accepted a connection.");
+                    System.err.println("[gateway] Limbo did not become ready after the failover start request.");
                     return;
                 }
             }
@@ -247,6 +255,21 @@ final class TcpFailoverGateway implements AutoCloseable {
 
     private static int unsignedShort(byte[] value, int offset) {
         return ((value[offset] & 0xFF) << 8) | (value[offset + 1] & 0xFF);
+    }
+
+    private Socket connectLimboWhenReady() {
+        long deadline = System.nanoTime() + 20_000_000_000L;
+        do {
+            Socket backend = connectBackend(limboAddress);
+            if (backend != null) return backend;
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        } while (running.get() && System.nanoTime() < deadline);
+        return null;
     }
 
     private static Socket connectBackend(InetSocketAddress address) {
