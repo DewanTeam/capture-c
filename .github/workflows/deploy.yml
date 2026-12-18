@@ -9,6 +9,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      deploy_sftp:
+        description: "Deploy the tested plugin JAR to the configured SFTP target."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -125,7 +131,7 @@ jobs:
             dist/manager/build/libs/ANOBank-PaperProxy-Manager.jar
           make_latest: true
       - name: Deploy plugin JAR to Purpur server over SFTP
-        if: env.SFTP_HOST != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_sftp == true && env.SFTP_HOST != ''
         env:
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_PORT: ${{ secrets.SFTP_PORT }}
