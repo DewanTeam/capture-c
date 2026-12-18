@@ -143,56 +143,24 @@ public final class RankService {
                         return;
                     }
 
-                    String previousStoredRank = plugin.getStoredRank(recipientId);
                     boolean rankSaved = plugin.storeRank(recipientId, rankId);
                     boolean transactionSaved = rankSaved && plugin.appendRankTransaction(
                             gift ? "gift" : "purchase", buyerId, recipientId, rankId, price);
 
                     if (!transactionSaved) {
-                        plugin.getLogger().severe("Could not persist rank transaction for payer " + buyerId
-                                + " and recipient " + recipientId + ". Attempting LuckPerms rollback before any refund.");
-
-                        rollback(change).whenComplete((ignored, rollbackError) -> {
-                            if (rollbackError != null) {
-                                // Never refund while the new LuckPerms rank may still be active.
-                                // Retaining payment avoids granting a free rank; staff must reconcile this transaction.
-                                plugin.getLogger().log(Level.SEVERE,
-                                        "Rank rollback failed after persistence failure for " + recipientId
-                                                + ". Payment is being retained because the rank may still be active.",
-                                        unwrap(rollbackError));
-                                release(buyerId, recipientId);
-                                try {
-                                    Bukkit.getScheduler().runTask(plugin, () ->
-                                            buyer.sendMessage(color("&cThe rank transaction needs administrator attention. Payment was retained because the rank may still be active. Contact staff.")));
-                                } catch (RuntimeException schedulingError) {
-                                    plugin.getLogger().log(Level.SEVERE,
-                                            "Could not schedule rank transaction failure feedback; payment was retained.",
-                                            schedulingError);
-                                }
-                                return;
-                            }
-
-                            try {
-                                Bukkit.getScheduler().runTask(plugin, () -> {
-                                    if (previousStoredRank == null) plugin.removeStoredRank(recipientId);
-                                    else plugin.storeRank(recipientId, previousStoredRank);
-                                    EconomyResponse refund = economy.depositPlayer(payer, price);
-                                    release(buyerId, recipientId);
-                                    if (!refund.transactionSuccess()) {
-                                        plugin.getLogger().severe("Rank rollback succeeded but refund failed for " + buyerId
-                                                + ": " + refund.errorMessage + ". Staff must refund manually.");
-                                        buyer.sendMessage(color("&cThe rank was reverted, but the refund failed. Contact staff."));
-                                    } else {
-                                        buyer.sendMessage(color("&cThe transaction could not be saved. Your payment was refunded and the rank was reverted."));
-                                    }
-                                });
-                            } catch (RuntimeException schedulingError) {
-                                release(buyerId, recipientId);
-                                plugin.getLogger().log(Level.SEVERE,
-                                        "Rank rollback succeeded but refund could not be scheduled. Staff must refund " + buyerId + " manually.",
-                                        schedulingError);
-                            }
-                        });
+                        // LuckPerms assignment and payment already succeeded. Do not attempt a compensating
+                        // rollback/refund when only the audit write failed: a rollback failure or shutdown
+                        // race could otherwise leave the recipient with a free rank.
+                        plugin.getLogger().severe("Rank " + rankId + " was applied to " + recipientId
+                                + " and " + price + " was charged to " + buyerId
+                                + ", but rank/audit persistence did not complete. Keeping the rank and payment; staff must reconcile the transaction.");
+                        release(buyerId, recipientId);
+                        buyer.sendMessage(color("&eYour rank was applied and payment was taken, but its transaction record could not be saved. Staff have been notified."));
+                        if (gift) {
+                            recipient.sendMessage(color("&aYou received the " + config.getRankName(rankId)
+                                    + " &arank from &e" + buyer.getName()
+                                    + "&a. Staff were notified about a transaction-history issue."));
+                        }
                         return;
                     }
 
