@@ -15,8 +15,14 @@ java {
 
 repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
+    // VaultAPI is published through JitPack, not Maven Central.
+    maven {
+        url = uri("https://jitpack.io")
+        content {
+            includeGroup("com.github.MilkBowl")
+        }
+    }
     mavenCentral()
-    maven("https://jitpack.io")
 }
 
 dependencies {
