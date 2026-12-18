@@ -458,8 +458,8 @@ final class TcpFailoverGateway implements AutoCloseable {
             int full = prefixBits / 8, rem = prefixBits % 8;
             for (int i = 0; i < full; i++) if (a[i] != b[i]) return false;
             if (rem == 0) return true;
-            int mask = 0xFF << (8 - rem);
-            return (a[full] & mask) == (b[full] & mask);
+            int mask = (0xFF << (8 - rem)) & 0xFF;
+            return ((a[full] & 0xFF) & mask) == ((b[full] & 0xFF) & mask);
         }
     }
 

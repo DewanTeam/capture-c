@@ -102,7 +102,6 @@ async function setupChannels(guild) {
     const existing = guild.channels.cache.find(
       channel => channel.parentId === category.id && channel.type === ChannelType.GuildText && channel.name === name
     );
-    if (existing) return existing;
     const permissionOverwrites = [];
     if (privateChannel) {
       permissionOverwrites.push({
@@ -122,6 +121,12 @@ async function setupChannels(guild) {
           });
         }
       }
+    }
+    if (existing) {
+      if (privateChannel) {
+        await existing.permissionOverwrites.set(permissionOverwrites, "Enforce private ANOBank moderator review channel permissions");
+      }
+      return existing;
     }
     return guild.channels.create({
       name,
@@ -442,32 +447,49 @@ async function handleButton(interaction) {
       await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
       return;
     }
-    if (suggestion.status === "published" || suggestion.status === "rejected") {
-      await interaction.reply({ content: "This suggestion has already been handled.", ephemeral: true });
+    if (!["review", "awaiting_moderator"].includes(suggestion.status)) {
+      await interaction.reply({ content: "This suggestion has already been handled or is being processed.", ephemeral: true });
       return;
     }
     if (action === "reject") {
-      store.setStatus(id, "rejected");
+      const rejected = store.setStatusIfCurrent(id, ["review", "awaiting_moderator"], "rejected");
+      if (!rejected) {
+        await interaction.reply({ content: "This suggestion was already handled by another moderator.", ephemeral: true });
+        return;
+      }
       await interaction.update({ embeds: [new EmbedBuilder().setColor(0x6B7280).setTitle("MOTD suggestion rejected").setDescription(id)], components: [] });
-      await updateSuggestionCard(interaction.guild, store.getSuggestion(id), true);
+      await updateSuggestionCard(interaction.guild, rejected, true);
       return;
     }
-    if (!suggestion.candidate_text) {
+    if (suggestion.status !== "awaiting_moderator" || !suggestion.candidate_text) {
       await interaction.reply({ content: "There is no safe candidate to publish. Edit/rewrite it manually and resubmit for moderation.", ephemeral: true });
       return;
     }
     await interaction.deferUpdate();
-    try {
-      const result = await moderation.publish(suggestion.candidate_text, interaction.user.id);
-      store.setStatus(id, "published", { publishedAt: Date.now() });
-      await interaction.message.edit({
-        embeds: [new EmbedBuilder().setColor(0x16A34A).setTitle("MOTD published").setDescription(result.text || suggestion.candidate_text).addFields({ name: "Approved by", value: interaction.user.tag })],
-        components: []
-      });
-      await updateSuggestionCard(interaction.guild, store.getSuggestion(id), true);
-    } catch (error) {
-      await interaction.followUp({ content: `Publishing failed closed; the live MOTD was not changed. ${error.message}`, ephemeral: true });
+    const claimed = store.setStatusIfCurrent(id, ["awaiting_moderator"], "publishing");
+    if (!claimed) {
+      await interaction.followUp({ content: "Another moderator has already claimed this suggestion.", ephemeral: true });
+      return;
     }
+    let result;
+    try {
+      result = await moderation.publish(claimed.candidate_text, interaction.user.id);
+    } catch (error) {
+      // The API response may be ambiguous. Keep the row locked until staff verifies the live MOTD.
+      await interaction.followUp({ content: `The Worker did not confirm publication. This suggestion remains locked for staff verification; do not approve it again yet. ${error.message}`, ephemeral: true });
+      return;
+    }
+    const published = store.setStatusIfCurrent(id, ["publishing"], "published", { publishedAt: Date.now() });
+    if (!published) {
+      console.error("Worker accepted MOTD publication, but SQLite could not finalize suggestion state:", id);
+      await interaction.followUp({ content: "The Worker accepted publication, but the database could not finalize the suggestion. Staff must verify the live MOTD and reconcile this item.", ephemeral: true });
+      return;
+    }
+    await interaction.message.edit({
+      embeds: [new EmbedBuilder().setColor(0x16A34A).setTitle("MOTD published").setDescription(result.text || claimed.candidate_text).addFields({ name: "Approved by", value: interaction.user.tag })],
+      components: []
+    });
+    await updateSuggestionCard(interaction.guild, published, true);
   }
 }
 
@@ -502,6 +524,10 @@ async function handleEditModal(interaction) {
     await interaction.reply({ content: "Moderator permission is required.", ephemeral: true });
     return;
   }
+  if (!["review", "awaiting_moderator"].includes(suggestion.status)) {
+    await interaction.reply({ content: "This suggestion is no longer editable because another moderator has handled it.", ephemeral: true });
+    return;
+  }
   const candidate = interaction.fields.getTextInputValue("candidate").trim();
   await interaction.deferReply({ ephemeral: true });
   try {
@@ -510,7 +536,11 @@ async function handleEditModal(interaction) {
       await interaction.editReply("The Worker could not approve this rewrite. The item remains private for another edit or rejection.");
       return;
     }
-    const updated = store.setStatus(id, "awaiting_moderator", { candidateText: result.text });
+    const updated = store.setStatusIfCurrent(id, ["review", "awaiting_moderator"], "awaiting_moderator", { candidateText: result.text });
+    if (!updated) {
+      await interaction.editReply("This suggestion was already rejected, published, or claimed by another moderator. Your stale rewrite was not applied.");
+      return;
+    }
     const channel = await getTextChannel(interaction.guild, "review");
     const message = updated.review_message_id
       ? await channel.messages.fetch(updated.review_message_id).catch(() => null)

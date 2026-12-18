@@ -149,41 +149,47 @@ public final class RankService {
                             gift ? "gift" : "purchase", buyerId, recipientId, rankId, price);
 
                     if (!transactionSaved) {
-                        plugin.getLogger().severe("Could not persist rank transaction for payer " + buyerId + " and recipient " + recipientId + ". Refunding immediately before asynchronous LuckPerms rollback.");
-                        if (previousStoredRank == null) plugin.removeStoredRank(recipientId);
-                        else plugin.storeRank(recipientId, previousStoredRank);
-
-                        // Vault's refund is performed synchronously on the main thread
-                        // before starting async LuckPerms work. A plugin shutdown while
-                        // that rollback future is pending can no longer skip the refund.
-                        EconomyResponse refund = economy.depositPlayer(payer, price);
-                        if (!refund.transactionSuccess()) {
-                            plugin.getLogger().severe("Immediate refund failed for " + buyerId
-                                    + " after rank persistence failure: " + refund.errorMessage);
-                        }
+                        plugin.getLogger().severe("Could not persist rank transaction for payer " + buyerId
+                                + " and recipient " + recipientId + ". Attempting LuckPerms rollback before any refund.");
 
                         rollback(change).whenComplete((ignored, rollbackError) -> {
                             if (rollbackError != null) {
+                                // Never refund while the new LuckPerms rank may still be active.
+                                // Retaining payment avoids granting a free rank; staff must reconcile this transaction.
                                 plugin.getLogger().log(Level.SEVERE,
                                         "Rank rollback failed after persistence failure for " + recipientId
-                                                + ". Refund result: " + refund.errorMessage,
+                                                + ". Payment is being retained because the rank may still be active.",
                                         unwrap(rollbackError));
+                                release(buyerId, recipientId);
+                                try {
+                                    Bukkit.getScheduler().runTask(plugin, () ->
+                                            buyer.sendMessage(color("&cThe rank transaction needs administrator attention. Payment was retained because the rank may still be active. Contact staff.")));
+                                } catch (RuntimeException schedulingError) {
+                                    plugin.getLogger().log(Level.SEVERE,
+                                            "Could not schedule rank transaction failure feedback; payment was retained.",
+                                            schedulingError);
+                                }
+                                return;
                             }
-                            release(buyerId, recipientId);
-                            if (shuttingDown || !plugin.isEnabled()) return;
+
                             try {
                                 Bukkit.getScheduler().runTask(plugin, () -> {
+                                    if (previousStoredRank == null) plugin.removeStoredRank(recipientId);
+                                    else plugin.storeRank(recipientId, previousStoredRank);
+                                    EconomyResponse refund = economy.depositPlayer(payer, price);
+                                    release(buyerId, recipientId);
                                     if (!refund.transactionSuccess()) {
-                                        buyer.sendMessage(color("&cThe rank transaction needs administrator attention. Please contact staff."));
-                                    } else if (rollbackError == null) {
-                                        buyer.sendMessage(color("&cThe transaction could not be saved. Your payment was refunded and the rank was reverted."));
+                                        plugin.getLogger().severe("Rank rollback succeeded but refund failed for " + buyerId
+                                                + ": " + refund.errorMessage + ". Staff must refund manually.");
+                                        buyer.sendMessage(color("&cThe rank was reverted, but the refund failed. Contact staff."));
                                     } else {
-                                        buyer.sendMessage(color("&cYour payment was refunded, but automatic rank rollback needs administrator attention. Contact staff."));
+                                        buyer.sendMessage(color("&cThe transaction could not be saved. Your payment was refunded and the rank was reverted."));
                                     }
                                 });
                             } catch (RuntimeException schedulingError) {
-                                plugin.getLogger().log(Level.WARNING,
-                                        "Could not schedule rank transaction failure feedback.",
+                                release(buyerId, recipientId);
+                                plugin.getLogger().log(Level.SEVERE,
+                                        "Rank rollback succeeded but refund could not be scheduled. Staff must refund " + buyerId + " manually.",
                                         schedulingError);
                             }
                         });

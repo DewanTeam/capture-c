@@ -39,3 +39,27 @@ test("a source message is only imported once", () => {
   assert.equal(store.getSuggestionBySource("g1", "starboard", "m1").id, "s1");
   store.close();
 });
+
+
+test("a stale moderator edit cannot reopen a rejected suggestion", () => {
+  const store = new Store(":memory:");
+  store.createSuggestion({
+    id: "s-terminal", guildId: "g1", submitterId: "u1", sourceType: "player",
+    sourceChannelId: "c1", sourceMessageId: "m-terminal", originalText: "hello",
+    candidateText: "safe", status: "awaiting_moderator", createdAt: 100
+  });
+
+  const rejected = store.setStatusIfCurrent("s-terminal", ["review", "awaiting_moderator"], "rejected");
+  assert.equal(rejected.status, "rejected");
+
+  const staleEdit = store.setStatusIfCurrent(
+    "s-terminal",
+    ["review", "awaiting_moderator"],
+    "awaiting_moderator",
+    { candidateText: "a stale replacement" }
+  );
+  assert.equal(staleEdit, null);
+  assert.equal(store.getSuggestion("s-terminal").status, "rejected");
+  assert.equal(store.getSuggestion("s-terminal").candidate_text, "safe");
+  store.close();
+});

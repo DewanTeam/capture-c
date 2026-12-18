@@ -363,7 +363,14 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
                     .withSubcommand(new CommandAPICommand("reload")
                             .executesPlayer((Player player, CommandArguments args) -> reloadPluginConfig(player)))
                     .withSubcommand(new CommandAPICommand("item")
-                            .executesPlayer((Player player, CommandArguments args) -> giveActivator(player)))
+                            .executesPlayer((Player player, CommandArguments args) -> {
+                                String ownedPower = playerSuperpowers.get(player.getUniqueId());
+                                if (ownedPower == null || !configManager.isPowerEnabled(ownedPower)) {
+                                    player.sendMessage(color("&cYou need an enabled superpower to receive an activator."));
+                                    return;
+                                }
+                                giveActivator(player);
+                            }))
                     .withSubcommand(new CommandAPICommand("giveitem")
                             .withArguments(new StringArgument("recipient"))
                             .executesPlayer((Player player, CommandArguments args) -> {
@@ -541,6 +548,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         ItemStack[] storage = player.getInventory().getStorageContents();
         for (int index = 0; index < storage.length; index++) {
             if (!isActivator(storage[index])) continue;
+            storage[index] = migrateLegacyActivator(storage[index]);
             if (!kept) {
                 kept = true;
             } else {
@@ -551,6 +559,8 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
         ItemStack offHand = player.getInventory().getItemInOffHand();
         if (isActivator(offHand)) {
+            offHand = migrateLegacyActivator(offHand);
+            player.getInventory().setItemInOffHand(offHand);
             if (kept) {
                 player.getInventory().setItemInOffHand(null);
             } else {
@@ -560,9 +570,17 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         return kept;
     }
 
+    private ItemStack migrateLegacyActivator(ItemStack item) {
+        if (!isActivator(item) || item.getType() != Material.DIAMOND) return item;
+        ItemStack migrated = new ItemStack(Material.PAPER);
+        ItemMeta legacyMeta = item.getItemMeta();
+        if (legacyMeta != null) migrated.setItemMeta(legacyMeta);
+        return migrated;
+    }
+
     private void giveActivator(Player player) {
         if (normalizeActivatorItems(player)) return;
-        ItemStack item = new ItemStack(Material.DIAMOND);
+        ItemStack item = new ItemStack(Material.PAPER);
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return;
         meta.setDisplayName(color("&b&lSuperpower Activator"));
@@ -575,7 +593,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
     private boolean isActivator(ItemStack item) {
         if (!powersActive || superpowerItemKey == null) return false;
-        if (item == null || item.getType() != Material.DIAMOND || !item.hasItemMeta()) return false;
+        if (item == null || (item.getType() != Material.PAPER && item.getType() != Material.DIAMOND) || !item.hasItemMeta()) return false;
         Byte marker = item.getItemMeta().getPersistentDataContainer().get(superpowerItemKey, PersistentDataType.BYTE);
         return marker != null && marker == (byte) 1;
     }
@@ -596,6 +614,10 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         String powerId = playerSuperpowers.get(playerId);
         if (powerId == null) {
             player.sendMessage(color("&cYou do not own a superpower. Visit /superpower shop."));
+            return;
+        }
+        if (!configManager.isPowerEnabled(powerId)) {
+            player.sendMessage(color("&cYour equipped power is currently disabled by server staff."));
             return;
         }
         long now = System.currentTimeMillis();

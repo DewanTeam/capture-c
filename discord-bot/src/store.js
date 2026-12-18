@@ -145,6 +145,25 @@ export class Store {
     return this.getSuggestion(id);
   }
 
+  setStatusIfCurrent(id, expectedStatuses, status, extra = {}) {
+    if (!Array.isArray(expectedStatuses) || expectedStatuses.length === 0) {
+      throw new TypeError("At least one expected status is required.");
+    }
+    const expected = [...new Set(expectedStatuses)];
+    const current = this.getSuggestion(id);
+    if (!current) return null;
+    const candidateText = extra.candidateText === undefined ? current.candidate_text : extra.candidateText;
+    const publishedAt = extra.publishedAt === undefined ? current.published_at : extra.publishedAt;
+    const placeholders = expected.map(() => "?").join(", ");
+    const result = this.db.prepare(`
+      UPDATE suggestions
+      SET status = ?, candidate_text = ?, published_at = ?
+      WHERE id = ? AND status IN (${placeholders})
+    `).run(status, candidateText, publishedAt, id, ...expected);
+    if (result.changes !== 1) return null;
+    return this.getSuggestion(id);
+  }
+
   setMessageId(id, field, messageId) {
     const columns = new Set(["suggestion_message_id", "review_message_id", "starboard_message_id"]);
     if (!columns.has(field)) throw new TypeError("Unsupported message ID field.");
