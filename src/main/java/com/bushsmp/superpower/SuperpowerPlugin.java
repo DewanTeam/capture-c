@@ -571,8 +571,8 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     }
 
     private ItemStack migrateLegacyActivator(ItemStack item) {
-        if (!isActivator(item) || item.getType() != Material.DIAMOND) return item;
-        ItemStack migrated = new ItemStack(Material.PAPER);
+        if (!isActivator(item) || item.getType() == Material.STRUCTURE_VOID) return item;
+        ItemStack migrated = new ItemStack(Material.STRUCTURE_VOID);
         ItemMeta legacyMeta = item.getItemMeta();
         if (legacyMeta != null) migrated.setItemMeta(legacyMeta);
         return migrated;
@@ -580,7 +580,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
     private void giveActivator(Player player) {
         if (normalizeActivatorItems(player)) return;
-        ItemStack item = new ItemStack(Material.PAPER);
+        ItemStack item = new ItemStack(Material.STRUCTURE_VOID);
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return;
         meta.setDisplayName(color("&b&lSuperpower Activator"));
@@ -593,7 +593,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
     private boolean isActivator(ItemStack item) {
         if (!powersActive || superpowerItemKey == null) return false;
-        if (item == null || (item.getType() != Material.PAPER && item.getType() != Material.DIAMOND) || !item.hasItemMeta()) return false;
+        if (item == null || (item.getType() != Material.STRUCTURE_VOID && item.getType() != Material.PAPER && item.getType() != Material.DIAMOND) || !item.hasItemMeta()) return false;
         Byte marker = item.getItemMeta().getPersistentDataContainer().get(superpowerItemKey, PersistentDataType.BYTE);
         return marker != null && marker == (byte) 1;
     }
