@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/superpower-plugin
+      - chore/finish-superpower-implementation
   pull_request:
     branches:
       - main
@@ -108,9 +109,50 @@ jobs:
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
+  build-resource-pack:
+    name: Build and validate merged BushSMP resource pack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install image processing dependency
+        run: python -m pip install --disable-pip-version-check pillow
+      - name: Download source packs and licence files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pack-input
+          curl --fail --location --retry 3 --output pack-input/bushsmp-logo-pack.zip "https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp-logo-pack.zip"
+          curl --fail --location --retry 3 --output pack-input/logo.png "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/assets/logo/logo.png"
+          curl --fail --location --retry 3 --output pack-input/Instruments.zip "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/Instruments.zip"
+          curl --fail --location --retry 3 --output pack-input/website-LICENSE "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/LICENSE"
+          curl --fail --location --retry 3 --output pack-input/noteblock-LICENSE "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/LICENSE"
+      - name: Merge and validate resource pack
+        run: |
+          python scripts/build_bushsmp_pack.py \
+            --base pack-input/bushsmp-logo-pack.zip \
+            --logo pack-input/logo.png \
+            --instruments pack-input/Instruments.zip \
+            --website-license pack-input/website-LICENSE \
+            --noteblock-license pack-input/noteblock-LICENSE \
+            --output dist/bushsmp.zip
+      - name: Upload merged pack artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bushsmp-resource-pack
+          path: |
+            dist/bushsmp.zip
+            dist/bushsmp.sha1
+          if-no-files-found: error
+          retention-days: 14
+
   publish-and-deploy:
     name: Publish GitHub Release and deploy over SFTP
-    needs: [build, verify-discord-bot]
+    needs: [build, verify-discord-bot, build-resource-pack]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
@@ -121,14 +163,25 @@ jobs:
         with:
           name: SuperpowerPlugin
           path: dist
+      - name: Download merged BushSMP resource pack
+        uses: actions/download-artifact@v8
+        with:
+          name: bushsmp-resource-pack
+          path: dist
       - name: Publish rolling GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
           name: Latest Build
+          body: |
+            SuperpowerPlugin v1.2.0 and ANOBank PaperProxy Manager.
+            bushsmp.zip is the merged BushSMP resource pack, including the 256x256 pack icon and NoteBlockAPI Instruments assets.
           files: |
             dist/build/libs/SuperpowerPlugin.jar
             dist/manager/build/libs/ANOBank-PaperProxy-Manager.jar
+            dist/bushsmp.zip
+            dist/bushsmp.sha1
+          overwrite_files: true
           make_latest: true
       - name: Deploy plugin JAR to Purpur server over SFTP
         if: github.event_name == 'workflow_dispatch' && inputs.deploy_sftp == true && env.SFTP_HOST != ''

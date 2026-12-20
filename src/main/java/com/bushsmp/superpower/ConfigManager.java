@@ -17,6 +17,11 @@ public final class ConfigManager {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
     }
 
+    public String getActivatorName() {
+        String configured = plugin.getConfig().getString("activator.name", "Superpower Activator");
+        return configured == null || configured.isBlank() ? "Superpower Activator" : configured.trim();
+    }
+
     public String getCurrencySymbol() {
         String symbol = plugin.getConfig().getString("economy.currency-symbol", "ᴛᴋ");
         return symbol == null || symbol.isBlank() ? "ᴛᴋ" : symbol.trim();

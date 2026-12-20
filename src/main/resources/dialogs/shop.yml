@@ -19,9 +19,13 @@ launcher:
       actions:
         - "[open] superpower:rankshop"
     - label: "<light_purple><bold>Superpower Shop"
-      tooltip: "Browse the six configured superpowers"
+      tooltip: "Browse the configured superpowers"
       actions:
         - "[open] superpower:power_shop"
+    - label: "<aqua>Gift a Superpower"
+      tooltip: "Pay to send a superpower to an online player"
+      actions:
+        - "[open] superpower:power_gift"
     - label: "<yellow>Rank Benefits"
       actions:
         - "[open] superpower:rank_benefits"
@@ -165,11 +169,61 @@ power_shop:
       tooltip: "{row.description}"
       actions:
         - "[open] superpower:power_detail power_id={row.id}"
+    - label: "<aqua>Gift a Superpower"
+      actions:
+        - "[open] superpower:power_gift"
     - label: "<gray>Back"
       actions:
         - "[back]"
   exit:
     label: "Close"
+
+power_gift:
+  title: "<aqua><bold>Gift a Superpower"
+  body:
+    - "<gray>Choose an online player and a superpower to gift."
+    - "<gray>The gift is paid for from your balance."
+  inputs:
+    - key: recipient
+      type: text
+      label: "Recipient username (online)"
+      max-length: 16
+      min-length: 3
+      required: true
+      pattern: "[A-Za-z0-9_]{3,16}"
+      error: "Enter a valid Minecraft username (3-16 letters, numbers or underscores)."
+    - key: gift_power
+      type: options
+      label: "Superpower"
+      options:
+        for-each: superpower_powers
+  buttons:
+    - label: "<green>Review Gift"
+      actions:
+        - "[open] superpower:power_gift_confirm power_id={gift_power} recipient={recipient}"
+    - label: "<gray>Back"
+      actions:
+        - "[back]"
+  exit:
+    label: "Close"
+
+power_gift_confirm:
+  title: "<yellow><bold>Confirm Superpower Gift"
+  type: confirmation
+  body:
+    - "<white>Recipient: <aqua>{recipient}"
+    - "<white>Superpower: <light_purple>{superpower_power_name}"
+    - "<white>Cost: <green>{superpower_power_price}"
+    - "<red>The recipient must still be online when you confirm."
+  confirm:
+    label: "<green>Confirm Gift"
+    actions:
+      - "[player] superpower gift {recipient} {power_id}"
+      - "[close]"
+  cancel:
+    label: "<red>Cancel"
+    actions:
+      - "[back]"
 
 power_detail:
   title: "<light_purple><bold>Superpower Details"

@@ -12,6 +12,10 @@
 #      install CommandAPI 12.x for the Superpower/RankShop commands.
 # Sample prices/rank names should be confirmed with Dead Bush before purchases.
 
+# Exact anvil rename required for the ordinary diamond used as a power activator.
+activator:
+  name: "Superpower Activator"
+
 modules:
   family-routing:
     enabled: false

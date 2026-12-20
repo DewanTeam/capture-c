@@ -75,9 +75,8 @@ The ᴛᴋ currency symbol is configured with economy.currency-symbol in the Bus
 Available commands appear only when their corresponding module/configuration is active:
 
 - /autotransfer, /autotransfer on, /autotransfer off, /autotransfer toggle, /autotransfer status.
-- /superpower, /superpower shop, /superpower buy <power_id>, /superpower dismiss, /superpower item, /superpower reload.
-- /rankshop, /rankshop buy <rank_id>, /rankshop gift <online_player> <rank_id>, /rankshop benefits.
-- /superpower gift <online_player> <rank_id> is registered only when both the Superpower and RankShop modules are configured.
+- /superpower, /superpower help, /superpower shop, /superpower buy <power_id>, /superpower gift <online_player> <power_id>, /superpower give <online_player> <power_id> (staff only), /superpower dismiss, /superpower reload.
+- /rankshop, /rankshop buy <rank_id>, /rankshop gift <online_player> <rank_id>, /rankshop benefits. Superpower gifting and rank gifting are separate commands and use separate catalogues.
 
 DialogEngine menus use [back] for navigation and Close for exit. If DialogEngine is absent, command-based shop fallbacks remain available.
 
@@ -106,3 +105,42 @@ The universal plugin output is build/libs/SuperpowerPlugin.jar. The single repos
 5. Enable Superpowers on BushSMP only, after confirming the economy provider and LuckPerms group catalogue.
 
 The separate HidenCloud manager/multiplexer is not part of this plugin JAR. Its PROXY-v2/CIDR normalisation, single-file command journal, and companion-plugin updater are separate manager tasks.
+
+## Superpower activator and gameplay controls
+
+The plugin never creates, gives, or gifts an activator item. Players must obtain an ordinary diamond themselves and rename it in an anvil to the exact configured name:
+
+```yaml
+activator:
+  name: "Superpower Activator"
+```
+
+The anvil result is marked by the plugin only when it is a diamond with that name. Right-click that diamond to activate the superpower assigned to the player. `/superpower item` and `/superpower giveitem` are not commands.
+
+- **Purchase:** `/superpower buy <power_id>`
+- **Paid gift:** `/superpower gift <online_player> <power_id>`
+- **Staff grant:** `/superpower give <online_player> <power_id>` (requires `superpower.admin` or operator)
+- **Rank purchase/gift:** use `/rankshop buy <rank_id>` and `/rankshop gift <online_player> <rank_id>`; these remain rank operations.
+
+Firey remains a harmless particle projectile visual. It does not damage entities or blocks, so no terrain restoration is necessary. Magneto lets the player descend while sneaking and resumes hovering when sneak is released. Frozen applies the freeze overlay, creates a temporary two-block-high ice-display cage, and restricts movement until it melts; it does not replace world blocks. Arise summons temporary zombies that target players other than their owner and hostile Monster mobs.
+
+## DialogEngine and the G key
+
+The launcher dialog already declares a Quick Actions launcher. To make G open it:
+
+1. Install and enable DialogEngine on the backend where SuperpowerPlugin and the menus are enabled.
+2. Use a supported server (DialogEngine documents Paper/Spigot/Folia 1.21.7+) and a Minecraft client 1.21.6 or newer.
+3. Start the server once so DialogEngine generates its data folder, then check `plugins/SuperpowerPlugin/dialogs/shop.yml` contains `launcher.quick-action.mode: launcher`.
+4. Run `/de reload` and restart the server after changing Quick Actions settings; DialogEngine generates/reads the `dialogengine_quick` datapack during server startup.
+5. Check `/datapack list enabled` to confirm the DialogEngine Quick Actions datapack is enabled.
+6. On the client, check Options → Controls → Key Binds and confirm the Quick Actions key is bound to G. Press G and select **BushSMP Menu**, then **Open**.
+
+If G does nothing, first confirm the player's client is 1.21.6+, the backend is 1.21.7+, DialogEngine is enabled, and the Quick Actions datapack is enabled. `/rankshop` and `/superpower` remain available as direct menu commands even when G is unavailable.
+
+## BushSMP resource pack
+
+A single merged resource pack is generated as `bushsmp.zip` for the server's single `server.properties` `resource-pack=` URL. The build merges the existing BushSMP logo pack with NoteBlockAPI's Instruments resource pack and creates a 256×256 `pack.png` from the BushSMP website logo. Third-party attribution and licence files are included in the pack. After the GitHub Actions resource-pack job succeeds, use:
+
+`https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp.zip`
+
+The workflow also publishes `bushsmp.sha1`; copy its 40-character value into `resource-pack-sha1=` in `server.properties`. The workflow only publishes to the GitHub Release; it does not upload the pack to a game server.
