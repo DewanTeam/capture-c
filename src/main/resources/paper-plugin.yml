@@ -1,27 +1,31 @@
 name: SuperpowerPlugin
-version: '1.0.0'
+version: '1.2.0'
 main: com.bushsmp.superpower.SuperpowerPlugin
-api-version: '1.21'
-description: Superpower, rank shop and gifting plugin for Purpur/Paper.
+api-version: '26.1.2'
+description: "Universal Paper/Purpur + PaperProxy family-network plugin. Optional modules: family routing, NeoCityFilter, Superpowers and RankShop. Superpower commands: /superpower help, /superpower shop, /superpower buy <power_id>, /superpower gift <player> <power_id>, /superpower give <player> <power_id>, /superpower dismiss, /superpower reload. Rank commands: /rankshop, /rankshop buy <rank_id>, /rankshop gift <player> <rank_id>, /rankshop benefits."
 dependencies:
   server:
     Vault:
       load: BEFORE
-      required: true
+      required: false
       join-classpath: true
     LuckPerms:
       load: BEFORE
-      required: true
+      required: false
       join-classpath: true
     CommandAPI:
       load: BEFORE
-      required: true
+      required: false
       join-classpath: true
     Essentials:
       load: BEFORE
       required: false
       join-classpath: true
     DialogEngine:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    floodgate:
       load: BEFORE
       required: false
       join-classpath: true

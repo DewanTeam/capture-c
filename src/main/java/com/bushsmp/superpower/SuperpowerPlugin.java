@@ -22,14 +22,21 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Monster;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Zombie;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.inventory.PrepareAnvilEvent;
+import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EntityEquipment;
@@ -47,7 +54,6 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,18 +69,32 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     private LuckPerms luckPerms;
     private ConfigManager configManager;
     private RankService rankService;
+    private boolean powersActive;
+    private boolean ranksActive;
+    private boolean superpowerFeaturesActive;
 
     private final Map<UUID, String> playerSuperpowers = new ConcurrentHashMap<>();
     private final Map<UUID, String> playerRanks = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> playerCooldowns = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, Long>> playerCooldowns = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> fireyShotCooldowns = new ConcurrentHashMap<>();
     private final Map<UUID, Long> fireyActiveUntil = new ConcurrentHashMap<>();
     private final Map<UUID, BukkitTask> fireyTasks = new ConcurrentHashMap<>();
     private final Map<UUID, Long> fallImmunityUntil = new ConcurrentHashMap<>();
     private final Map<UUID, BukkitTask> gravityTasks = new ConcurrentHashMap<>();
+    private final Map<UUID, BukkitTask> magnetoControlTasks = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> magnetoActiveUntil = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> originalGravity = new ConcurrentHashMap<>();
+    private final Map<UUID, FrozenCage> frozenCages = new ConcurrentHashMap<>();
+    private final Map<UUID, BukkitTask> frozenCleanupTasks = new ConcurrentHashMap<>();
     private final Set<UUID> arisenEntities = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, BukkitTask> arisenCleanupTasks = new ConcurrentHashMap<>();
+    private final Map<UUID, BukkitTask> arisenTargetTasks = new ConcurrentHashMap<>();
+    private final Set<UUID> powerTransactionLocks = ConcurrentHashMap.newKeySet();
 
     private NamespacedKey superpowerItemKey;
+    private NamespacedKey arisenEntityKey;
+    private NamespacedKey arisenExpiresAtKey;
+    private NamespacedKey arisenOwnerKey;
     private Object dialogApi;
     private Class<?> dialogApiType;
 
@@ -82,41 +102,118 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     public void onEnable() {
         saveDefaultConfig();
         configManager = new ConfigManager(this);
-        superpowerItemKey = new NamespacedKey(this, "superpower_activator");
 
-        if (!setupEconomy()) {
-            getLogger().severe("Vault economy provider not found. Install Vault and an economy provider before enabling SuperpowerPlugin.");
-            getServer().getPluginManager().disablePlugin(this);
-            return;
+        // The family-network core has no Vault, LuckPerms, CommandAPI or Redis
+        // requirement. Install the same universal JAR on any supported backend.
+        if (getConfig().getBoolean("modules.family-routing.enabled", false)) {
+            try {
+                new FamilyRoutingModule(this);
+            } catch (RuntimeException exception) {
+                getLogger().severe("Family routing could not start: " + exception.getMessage()
+                        + ". SuperpowerPlugin will remain enabled without automatic transfer.");
+            }
         }
-        if (!setupLuckPerms()) {
-            getLogger().severe("LuckPerms API not found. Install LuckPerms before enabling rank purchases.");
-            getServer().getPluginManager().disablePlugin(this);
-            return;
+        if (getConfig().getBoolean("modules.neocity-filter.enabled", false)) {
+            try {
+                new NeoCityFilterModule(this);
+            } catch (RuntimeException exception) {
+                getLogger().severe("NeoCityFilter could not start: " + exception.getMessage());
+            }
         }
 
-        loadPlayerData();
-        rankService = new RankService(this, configManager, economy, luckPerms);
-        setupDialogEngine();
-        registerCommands();
-        getServer().getPluginManager().registerEvents(this, this);
-        for (Player online : Bukkit.getOnlinePlayers()) syncPlayerRank(online);
-        getLogger().info("SuperpowerPlugin enabled. Powers: " + configManager.getPowerIds().size()
-                + ", configured rank entries: " + configManager.getRankIds().size());
+        boolean requested = getConfig().getBoolean("modules.superpowers.enabled", false);
+        boolean hasPowerEntries = hasEnabledEntries("superpowers");
+        boolean hasRankEntries = hasEnabledEntries("ranks");
+        powersActive = requested && hasPowerEntries;
+        ranksActive = requested && hasRankEntries;
+
+        if (requested && !powersActive && !ranksActive) {
+            getLogger().warning("Superpower module was requested, but no superpowers or ranks are configured. It remains inactive.");
+        }
+
+        if (powersActive || ranksActive) {
+            if (!getServer().getPluginManager().isPluginEnabled("CommandAPI")) {
+                getLogger().severe("Superpower/RankShop configuration is present, but CommandAPI 12.x is not installed. Those optional modules remain inactive; family routing and NeoCityFilter continue to work.");
+                powersActive = false;
+                ranksActive = false;
+            } else if (!setupEconomy()) {
+                getLogger().severe("Superpower/RankShop configuration is present, but Vault and a Vault economy provider are unavailable. Those optional modules remain inactive.");
+                powersActive = false;
+                ranksActive = false;
+            } else if (ranksActive && !setupLuckPerms()) {
+                getLogger().severe("RankShop configuration is present, but LuckPerms is unavailable. RankShop remains inactive; the independent Superpower shop can still run.");
+                ranksActive = false;
+            }
+        }
+
+        superpowerFeaturesActive = powersActive || ranksActive;
+        if (superpowerFeaturesActive) {
+            if (powersActive) {
+                superpowerItemKey = new NamespacedKey(this, "superpower_activator");
+                arisenEntityKey = new NamespacedKey(this, "arisen_summon");
+                arisenExpiresAtKey = new NamespacedKey(this, "arisen_expires_at");
+                arisenOwnerKey = new NamespacedKey(this, "arisen_owner");
+            }
+
+            loadPlayerData();
+            if (ranksActive) {
+                rankService = new RankService(this, configManager, economy, luckPerms);
+            }
+            setupDialogEngine();
+            registerCommands();
+            getServer().getPluginManager().registerEvents(this, this);
+
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                if (ranksActive) syncPlayerRank(online);
+            }
+            if (powersActive) {
+                for (World world : Bukkit.getWorlds()) {
+                    for (org.bukkit.Chunk chunk : world.getLoadedChunks()) cleanupArisenChunk(chunk);
+                }
+            }
+        }
+
+        getLogger().info("SuperpowerPlugin backend enabled. Family routing="
+                + getConfig().getBoolean("modules.family-routing.enabled", false)
+                + ", NeoCityFilter=" + getConfig().getBoolean("modules.neocity-filter.enabled", false)
+                + ", Superpower=" + powersActive + ", RankShop=" + ranksActive + ".");
     }
 
     @Override
     public void onDisable() {
-        for (UUID playerId : new ArrayList<>(gravityTasks.keySet())) restoreGravity(playerId);
-        for (BukkitTask task : fireyTasks.values()) task.cancel();
-        fireyTasks.clear();
-        for (UUID entityId : new ArrayList<>(arisenEntities)) {
-            Entity entity = Bukkit.getEntity(entityId);
-            if (entity != null) entity.remove();
+        if (!superpowerFeaturesActive) return;
+
+        if (rankService != null) rankService.shutdown();
+        if (powersActive) {
+            for (UUID playerId : new ArrayList<>(gravityTasks.keySet())) restoreGravity(playerId);
+            for (UUID playerId : new ArrayList<>(frozenCages.keySet())) releaseFrozen(playerId);
+            for (BukkitTask task : magnetoControlTasks.values()) task.cancel();
+            magnetoControlTasks.clear();
+            magnetoActiveUntil.clear();
+            for (BukkitTask task : fireyTasks.values()) task.cancel();
+            fireyTasks.clear();
+            for (BukkitTask task : arisenCleanupTasks.values()) task.cancel();
+            arisenCleanupTasks.clear();
+            for (BukkitTask task : arisenTargetTasks.values()) task.cancel();
+            arisenTargetTasks.clear();
+            for (UUID entityId : new ArrayList<>(arisenEntities)) {
+                Entity entity = Bukkit.getEntity(entityId);
+                if (entity != null) entity.remove();
+            }
+            arisenEntities.clear();
+            fireyActiveUntil.clear();
+            fireyShotCooldowns.clear();
         }
-        arisenEntities.clear();
-        fireyActiveUntil.clear();
         savePlayerData();
+    }
+
+    private boolean hasEnabledEntries(String root) {
+        ConfigurationSection section = getConfig().getConfigurationSection(root);
+        if (section == null) return false;
+        for (String key : section.getKeys(false)) {
+            if (getConfig().getBoolean(root + "." + key + ".enabled", false)) return true;
+        }
+        return false;
     }
 
     private boolean setupEconomy() {
@@ -266,66 +363,112 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     }
 
     private void registerCommands() {
-        new CommandAPICommand("superpower")
-                .executesPlayer((Player player, CommandArguments args) -> {
-                    if (!openDialog(player, "superpower:launcher")) showSuperpowerHelp(player);
-                })
-                .withSubcommand(new CommandAPICommand("shop")
-                        .executesPlayer((Player player, CommandArguments args) -> {
-                            if (!openDialog(player, "superpower:power_shop")) showPowerShop(player);
-                        }))
-                .withSubcommand(new CommandAPICommand("buy")
-                        .withArguments(new StringArgument("power_id"))
-                        .executesPlayer((Player player, CommandArguments args) -> buyPower(player, (String) args.get("power_id"))))
-                .withSubcommand(new CommandAPICommand("dismiss")
-                        .executesPlayer((Player player, CommandArguments args) -> dismissPower(player)))
-                .withSubcommand(new CommandAPICommand("item")
-                        .executesPlayer((Player player, CommandArguments args) -> giveActivator(player)))
-                .withSubcommand(new CommandAPICommand("giveitem")
-                        .withArguments(new StringArgument("recipient"))
-                        .executesPlayer((Player player, CommandArguments args) -> {
-                            if (!isAdmin(player)) {
-                                player.sendMessage(color("&cYou do not have permission to give activators."));
-                                return;
-                            }
-                            Player recipient = Bukkit.getPlayerExact((String) args.get("recipient"));
-                            if (recipient == null) {
-                                player.sendMessage(color("&cThat player must be online."));
-                                return;
-                            }
-                            giveActivator(recipient);
-                            player.sendMessage(color("&aActivator given to &e" + recipient.getName() + "&a."));
-                        }))
-                .register();
+        if (powersActive) {
+            new CommandAPICommand("superpower")
+                    .executesPlayer((Player player, CommandArguments args) -> {
+                        if (!openDialog(player, "superpower:launcher")) showSuperpowerHelp(player);
+                    })
+                    .withSubcommand(new CommandAPICommand("help")
+                            .executesPlayer((Player player, CommandArguments args) -> showSuperpowerHelp(player)))
+                    .withSubcommand(new CommandAPICommand("shop")
+                            .executesPlayer((Player player, CommandArguments args) -> {
+                                if (!openDialog(player, "superpower:power_shop")) showPowerShop(player);
+                            }))
+                    .withSubcommand(new CommandAPICommand("buy")
+                            .withArguments(new StringArgument("power_id"))
+                            .executesPlayer((Player player, CommandArguments args) ->
+                                    buyPower(player, (String) args.get("power_id"))))
+                    .withSubcommand(new CommandAPICommand("gift")
+                            .withArguments(new StringArgument("recipient"), new StringArgument("power_id"))
+                            .executesPlayer((Player player, CommandArguments args) -> {
+                                Player recipient = Bukkit.getPlayerExact((String) args.get("recipient"));
+                                if (recipient == null) {
+                                    player.sendMessage(color("&cThe recipient must be online to receive a superpower gift."));
+                                    return;
+                                }
+                                giftPower(player, recipient, (String) args.get("power_id"));
+                            }))
+                    .withSubcommand(new CommandAPICommand("give")
+                            .withArguments(new StringArgument("recipient"), new StringArgument("power_id"))
+                            .executesPlayer((Player player, CommandArguments args) -> {
+                                if (!isAdmin(player)) {
+                                    player.sendMessage(color("&cYou do not have permission to grant superpowers."));
+                                    return;
+                                }
+                                Player recipient = Bukkit.getPlayerExact((String) args.get("recipient"));
+                                if (recipient == null) {
+                                    player.sendMessage(color("&cThe recipient must be online."));
+                                    return;
+                                }
+                                grantSuperpower(player, recipient, (String) args.get("power_id"));
+                            }))
+                    .withSubcommand(new CommandAPICommand("dismiss")
+                            .executesPlayer((Player player, CommandArguments args) -> dismissPower(player)))
+                    .withSubcommand(new CommandAPICommand("reload")
+                            .executesPlayer((Player player, CommandArguments args) -> reloadPluginConfig(player)))
+                    .register();
+        }
 
-        new CommandAPICommand("rankshop")
-                .executesPlayer((Player player, CommandArguments args) -> {
-                    if (!openDialog(player, "superpower:rankshop")) showRankShop(player);
-                })
-                .withSubcommand(new CommandAPICommand("buy")
-                        .withArguments(new StringArgument("rank_id"))
-                        .executesPlayer((Player player, CommandArguments args) -> rankService.purchase(player, (String) args.get("rank_id"))))
-                .withSubcommand(new CommandAPICommand("gift")
-                        .withArguments(new StringArgument("recipient"), new StringArgument("rank_id"))
-                        .executesPlayer((Player player, CommandArguments args) -> {
-                            Player recipient = Bukkit.getPlayerExact((String) args.get("recipient"));
-                            if (recipient == null) {
-                                player.sendMessage(color("&cThe recipient must be online to receive a rank gift right now."));
-                                return;
-                            }
-                            rankService.gift(player, recipient, (String) args.get("rank_id"));
-                        }))
-                .withSubcommand(new CommandAPICommand("benefits")
-                        .executesPlayer((Player player, CommandArguments args) -> showRankBenefits(player)))
-                .register();
+        if (ranksActive) {
+            new CommandAPICommand("rankshop")
+                    .executesPlayer((Player player, CommandArguments args) -> {
+                        if (!openDialog(player, "superpower:rankshop")) showRankShop(player);
+                    })
+                    .withSubcommand(new CommandAPICommand("buy")
+                            .withArguments(new StringArgument("rank_id"))
+                            .executesPlayer((Player player, CommandArguments args) ->
+                                    rankService.purchase(player, (String) args.get("rank_id"))))
+                    .withSubcommand(new CommandAPICommand("gift")
+                            .withArguments(new StringArgument("recipient"), new StringArgument("rank_id"))
+                            .executesPlayer((Player player, CommandArguments args) -> {
+                                Player recipient = Bukkit.getPlayerExact((String) args.get("recipient"));
+                                if (recipient == null) {
+                                    player.sendMessage(color("&cThe recipient must be online to receive a rank gift right now."));
+                                    return;
+                                }
+                                rankService.gift(player, recipient, (String) args.get("rank_id"));
+                            }))
+                    .withSubcommand(new CommandAPICommand("benefits")
+                            .executesPlayer((Player player, CommandArguments args) -> showRankBenefits(player)))
+                    .register();
+        }
     }
 
     private boolean isAdmin(Player player) {
         return player.isOp() || player.hasPermission("superpower.admin");
     }
 
+    private void reloadPluginConfig(Player player) {
+        if (!isAdmin(player)) {
+            player.sendMessage(color("&cYou do not have permission to reload SuperpowerPlugin."));
+            return;
+        }
+
+        reloadConfig();
+        if (dialogApi != null && dialogApiType != null) {
+            try {
+                dialogApiType.getMethod("reload").invoke(dialogApi);
+            } catch (ReflectiveOperationException exception) {
+                getLogger().log(Level.WARNING, "Configuration was reloaded, but DialogEngine menus could not be refreshed.", exception);
+            }
+        }
+
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (ranksActive) syncPlayerRank(online);
+        }
+        player.sendMessage(color("&aSuperpowerPlugin configuration and DialogEngine menus reloaded."));
+    }
+
     private void showSuperpowerHelp(Player player) {
-        player.sendMessage(color("&6&lSuperpowers &7- &f/superpower shop &7| &f/superpower buy <power> &7| &f/superpower item &7| &f/superpower dismiss"));
+        player.sendMessage(color("&6&lSuperpower Help"));
+        player.sendMessage(color("&e/superpower shop &7- browse available powers"));
+        player.sendMessage(color("&e/superpower buy <power_id> &7- purchase a power for yourself"));
+        player.sendMessage(color("&e/superpower gift <player> <power_id> &7- pay to gift a power"));
+        player.sendMessage(color("&e/superpower give <player> <power_id> &7- staff-only free grant"));
+        player.sendMessage(color("&e/superpower dismiss &7- remove your current power"));
+        player.sendMessage(color("&e/superpower reload &7- reload the plugin configuration"));
+        player.sendMessage(color("&7Activator: rename an ordinary diamond to &b" + configManager.getActivatorName()
+                + " &7in an anvil, then right-click it. The plugin never gives you the diamond."));
         String current = playerSuperpowers.get(player.getUniqueId());
         player.sendMessage(color("&7Equipped power: &e" + (current == null ? "None" : configManager.getPowerName(current))));
     }
@@ -335,16 +478,16 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         for (String powerId : configManager.getPowerIds()) {
             if (!configManager.isPowerEnabled(powerId)) continue;
             player.sendMessage(color("&e" + powerId + " &7- " + configManager.getPowerName(powerId)
-                    + " &8| &a" + formatMoney(configManager.getPowerPrice(powerId)) + " coins &8| &7" + configManager.getPowerDescription(powerId)));
+                    + " &8| &a" + formatMoney(configManager.getPowerPrice(powerId)) + " &8| &7" + configManager.getPowerDescription(powerId)));
         }
     }
 
     private void showRankShop(Player player) {
-        player.sendMessage(color("&6&lRank Shop &7- balance: &a" + formatMoney(economy.getBalance(player)) + " coins"));
+        player.sendMessage(color("&6&lRank Shop &7- balance: &a" + formatMoney(economy.getBalance(player))));
         player.sendMessage(color("&7Choose a rank with &f/rankshop buy <rank> &7or gift one with &f/rankshop gift <online-player> <rank>"));
         for (String rankId : configManager.getRankIds()) {
             player.sendMessage(color("&e" + rankId + " &7- " + configManager.getRankName(rankId)
-                    + " &8| &a" + formatMoney(configManager.getRankPrice(rankId)) + " coins"
+                    + " &8| &a" + formatMoney(configManager.getRankPrice(rankId))
                     + " &8| &b+" + configManager.getRankDurationBonus(rankId) + "s to timed powers"));
         }
         player.sendMessage(color("&8Rank names, prices and LuckPerms groups are configurable examples until Dead Bush confirms the final rank ladder."));
@@ -361,43 +504,128 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     }
 
     private void buyPower(Player player, String rawPowerId) {
+        transactPower(player, player, rawPowerId, false, false);
+    }
+
+    private void giftPower(Player giver, Player recipient, String rawPowerId) {
+        if (giver.getUniqueId().equals(recipient.getUniqueId())) {
+            giver.sendMessage(color("&cYou cannot gift a superpower to yourself. Use /superpower buy instead."));
+            return;
+        }
+        transactPower(giver, recipient, rawPowerId, true, false);
+    }
+
+    private void grantSuperpower(Player admin, Player recipient, String rawPowerId) {
+        transactPower(admin, recipient, rawPowerId, false, true);
+    }
+
+    private void transactPower(Player actor, Player recipient, String rawPowerId, boolean gift, boolean staffGrant) {
         String powerId = rawPowerId == null ? "" : rawPowerId.toLowerCase(Locale.ROOT);
         if (!configManager.getPowerIds().contains(powerId) || !configManager.isPowerEnabled(powerId)) {
-            player.sendMessage(color("&cUnknown or disabled power. Use /superpower shop."));
+            actor.sendMessage(color("&cUnknown or disabled superpower. Use /superpower shop."));
             return;
         }
-        if (playerSuperpowers.containsKey(player.getUniqueId())) {
-            player.sendMessage(color("&cYou already own a power. Use /superpower dismiss before purchasing another one."));
+
+        UUID actorId = actor.getUniqueId();
+        UUID recipientId = recipient.getUniqueId();
+        if (!powerTransactionLocks.add(actorId)) {
+            actor.sendMessage(color("&cYou already have a superpower transaction in progress."));
             return;
         }
-        double price = configManager.getPowerPrice(powerId);
-        if (!Double.isFinite(price) || price < 0.0D) {
-            player.sendMessage(color("&cThis power has an invalid configured price. Contact an administrator."));
+        if (!actorId.equals(recipientId) && !powerTransactionLocks.add(recipientId)) {
+            powerTransactionLocks.remove(actorId);
+            actor.sendMessage(color("&cThe recipient already has a superpower transaction in progress."));
             return;
         }
-        if (!economy.has(player, price)) {
-            player.sendMessage(color("&cYou do not have enough money. &7Price: &e" + formatMoney(price) + " coins"));
-            return;
-        }
-        EconomyResponse response = economy.withdrawPlayer(player, price);
-        if (!response.transactionSuccess()) {
-            player.sendMessage(color("&cPurchase failed: " + response.errorMessage));
-            return;
-        }
-        playerSuperpowers.put(player.getUniqueId(), powerId);
-        if (!savePlayerData()) {
-            playerSuperpowers.remove(player.getUniqueId());
-            EconomyResponse refund = economy.depositPlayer(player, price);
-            if (!refund.transactionSuccess()) {
-                getLogger().severe("Power purchase save failed and refund also failed for " + player.getUniqueId());
-                player.sendMessage(color("&cYour purchase needs administrator attention. Please contact staff."));
-            } else {
-                player.sendMessage(color("&cCould not save your power. Your payment was refunded."));
+
+        try {
+            if (playerSuperpowers.containsKey(recipientId)) {
+                actor.sendMessage(color("&cThat player already has a superpower. They must use /superpower dismiss first."));
+                return;
             }
-            return;
+
+            double price = staffGrant ? 0.0D : configManager.getPowerPrice(powerId);
+            if (!Double.isFinite(price) || price < 0.0D) {
+                actor.sendMessage(color("&cThis superpower has an invalid configured price. Contact an administrator."));
+                return;
+            }
+
+            if (!staffGrant && !economy.has(actor, price)) {
+                actor.sendMessage(color("&cYou do not have enough money. &7Price: &e" + formatMoney(price)));
+                return;
+            }
+
+            if (!staffGrant && price > 0.0D) {
+                EconomyResponse withdrawal = economy.withdrawPlayer(actor, price);
+                if (withdrawal == null || !withdrawal.transactionSuccess()) {
+                    actor.sendMessage(color("&cPurchase failed: "
+                            + (withdrawal == null ? "economy provider returned no response" : withdrawal.errorMessage)));
+                    return;
+                }
+            }
+
+            playerSuperpowers.put(recipientId, powerId);
+            boolean saved = savePlayerData();
+            boolean logged = saved && appendPowerTransaction(
+                    staffGrant ? "staff-grant" : (gift ? "gift" : "purchase"),
+                    actorId, recipientId, powerId, price);
+
+            if (!saved || !logged) {
+                playerSuperpowers.remove(recipientId, powerId);
+                boolean reverted = savePlayerData();
+                if (!reverted) getLogger().severe("Could not revert an unsaved superpower assignment for " + recipientId);
+                if (!staffGrant && price > 0.0D) {
+                    EconomyResponse refund = economy.depositPlayer(actor, price);
+                    if (refund == null || !refund.transactionSuccess()) {
+                        getLogger().severe("Superpower transaction storage failed and refund failed for " + actorId
+                                + ": " + (refund == null ? "no economy response" : refund.errorMessage));
+                        actor.sendMessage(color("&cThe transaction needs administrator attention. Contact staff."));
+                    } else {
+                        actor.sendMessage(color("&cCould not save the superpower transaction. Your payment was refunded."));
+                    }
+                } else {
+                    actor.sendMessage(color("&cCould not save the superpower grant. No power was assigned."));
+                }
+                return;
+            }
+
+            String name = configManager.getPowerName(powerId);
+            if (staffGrant) {
+                actor.sendMessage(color("&aGranted &e" + name + " &ato &e" + recipient.getName() + "&a."));
+                recipient.sendMessage(color("&aStaff granted you the &e" + name + " &asuperpower."));
+            } else if (gift) {
+                actor.sendMessage(color("&aGifted &e" + name + " &ato &e" + recipient.getName()
+                        + "&a for &e" + formatMoney(price) + "&a."));
+                recipient.sendMessage(color("&aYou received the &e" + name + " &asuperpower from &e" + actor.getName() + "&a!"));
+            } else {
+                actor.sendMessage(color("&aPurchased &e" + name + "&a for &e" + formatMoney(price)
+                        + "&a. Rename an ordinary diamond to &b" + configManager.getActivatorName()
+                        + " &ain an anvil, then right-click it to activate your power."));
+            }
+        } finally {
+            powerTransactionLocks.remove(actorId);
+            if (!actorId.equals(recipientId)) powerTransactionLocks.remove(recipientId);
         }
-        giveActivator(player);
-        player.sendMessage(color("&aPurchased &e" + configManager.getPowerName(powerId) + "&a. Right-click your Superpower Activator to use it."));
+    }
+
+    private boolean appendPowerTransaction(String type, UUID payerId, UUID recipientId, String powerId, double amount) {
+        File file = new File(getDataFolder(), "transactions.yml");
+        YamlConfiguration data = YamlConfiguration.loadConfiguration(file);
+        String transactionId = UUID.randomUUID().toString();
+        String path = "transactions." + transactionId;
+        data.set(path + ".type", type);
+        data.set(path + ".payer", payerId.toString());
+        data.set(path + ".recipient", recipientId.toString());
+        data.set(path + ".power", powerId);
+        data.set(path + ".amount", amount);
+        data.set(path + ".timestamp", System.currentTimeMillis());
+        try {
+            data.save(file);
+            return true;
+        } catch (IOException exception) {
+            getLogger().log(Level.SEVERE, "Could not write superpower transaction log.", exception);
+            return false;
+        }
     }
 
     private void dismissPower(Player player) {
@@ -411,29 +639,42 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
             player.sendMessage(color("&cCould not save that change. Your power was not removed."));
             return;
         }
-        player.sendMessage(color("&aRemoved your &e" + configManager.getPowerName(removed) + " &apower. You can purchase another from /superpower shop."));
+        player.sendMessage(color("&aRemoved your &e" + configManager.getPowerName(removed)
+                + " &apower. You can purchase or receive another from /superpower shop."));
     }
 
-    private void giveActivator(Player player) {
-        ItemStack item = new ItemStack(Material.DIAMOND);
-        ItemMeta meta = item.getItemMeta();
+    @EventHandler
+    public void onActivatorAnvilPrepare(PrepareAnvilEvent event) {
+        if (!powersActive || superpowerItemKey == null) return;
+        ItemStack result = event.getResult();
+        if (result == null || result.getType() != Material.DIAMOND || !hasActivatorName(result.getItemMeta())) return;
+
+        ItemStack marked = result.clone();
+        ItemMeta meta = marked.getItemMeta();
         if (meta == null) return;
-        meta.setDisplayName(color("&b&lSuperpower Activator"));
-        meta.setLore(List.of(color("&7Right-click to activate your equipped power."), color("&8This item is marked by SuperpowerPlugin.")));
         meta.getPersistentDataContainer().set(superpowerItemKey, PersistentDataType.BYTE, (byte) 1);
-        item.setItemMeta(meta);
-        Map<Integer, ItemStack> leftovers = player.getInventory().addItem(item);
-        leftovers.values().forEach(stack -> player.getWorld().dropItemNaturally(player.getLocation(), stack));
+        marked.setItemMeta(meta);
+        event.setResult(marked);
+    }
+
+    private boolean hasActivatorName(ItemMeta meta) {
+        if (meta == null || !meta.hasDisplayName()) return false;
+        String expected = ChatColor.stripColor(configManager.getActivatorName());
+        String actual = ChatColor.stripColor(meta.getDisplayName());
+        return expected != null && actual != null && expected.equalsIgnoreCase(actual);
     }
 
     private boolean isActivator(ItemStack item) {
-        if (item == null || item.getType() != Material.DIAMOND || !item.hasItemMeta()) return false;
-        Byte marker = item.getItemMeta().getPersistentDataContainer().get(superpowerItemKey, PersistentDataType.BYTE);
+        if (!powersActive || superpowerItemKey == null || item == null || item.getType() != Material.DIAMOND) return false;
+        ItemMeta meta = item.getItemMeta();
+        if (!hasActivatorName(meta)) return false;
+        Byte marker = meta.getPersistentDataContainer().get(superpowerItemKey, PersistentDataType.BYTE);
         return marker != null && marker == (byte) 1;
     }
 
     @EventHandler
     public void onPlayerInteract(PlayerInteractEvent event) {
+        if (!powersActive) return;
         if (event.getHand() == null || event.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND) return;
         Action action = event.getAction();
         if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) return;
@@ -449,6 +690,10 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
             player.sendMessage(color("&cYou do not own a superpower. Visit /superpower shop."));
             return;
         }
+        if (!configManager.isPowerEnabled(powerId)) {
+            player.sendMessage(color("&cYour equipped power is currently disabled by server staff."));
+            return;
+        }
         long now = System.currentTimeMillis();
         int duration = configManager.getPowerDurationSeconds(powerId) + configManager.getDurationBonusForRank(playerRanks.get(playerId));
 
@@ -457,7 +702,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        long nextUse = playerCooldowns.getOrDefault(playerId, 0L);
+        long nextUse = getCooldownUntil(playerId, powerId);
         if (nextUse > now) {
             player.sendMessage(color("&cPower cooldown: &e" + Math.max(1, (nextUse - now + 999) / 1000) + "s"));
             return;
@@ -474,7 +719,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
         if (!activated) return;
         int cooldown = configManager.getPowerCooldownSeconds(powerId);
-        playerCooldowns.put(playerId, now + cooldown * 1000L);
+        setCooldownUntil(playerId, powerId, now + cooldown * 1000L);
         if (!savePlayerData()) {
             getLogger().warning("Could not persist cooldown for " + playerId + ". The current session can continue, but a restart may reset it.");
         }
@@ -482,31 +727,50 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     }
 
     /** Firey is a timed mode: right-click launches a harmless particle-only fireball visual. */
+    private long getCooldownUntil(UUID playerId, String powerId) {
+        Map<String, Long> playerEntries = playerCooldowns.get(playerId);
+        if (playerEntries == null) return 0L;
+        return Math.max(
+                playerEntries.getOrDefault(powerId, 0L),
+                playerEntries.getOrDefault("_legacy", 0L)
+        );
+    }
+
+    private void setCooldownUntil(UUID playerId, String powerId, long until) {
+        playerCooldowns.computeIfAbsent(playerId, ignored -> new ConcurrentHashMap<>())
+                .put(powerId, until);
+    }
+
+    /** Firey mode duration/cooldown is separate from its five-second visual-shot interval. */
     private void activateFirey(Player player, int durationSeconds, long now) {
         UUID playerId = player.getUniqueId();
         long activeUntil = fireyActiveUntil.getOrDefault(playerId, 0L);
         boolean starting = activeUntil <= now;
+
         if (starting) {
-            long nextUse = playerCooldowns.getOrDefault(playerId, 0L);
+            long nextUse = getCooldownUntil(playerId, "firey");
             if (nextUse > now) {
                 player.sendMessage(color("&7Firey cooldown: &e" + Math.max(1, (nextUse - now + 999) / 1000) + "s"));
                 return;
             }
+
             fireyActiveUntil.put(playerId, now + durationSeconds * 1000L);
+            setCooldownUntil(playerId, "firey", now + configManager.getPowerCooldownSeconds("firey") * 1000L);
+            if (!savePlayerData()) {
+                getLogger().warning("Could not persist Firey cooldown for " + playerId + ".");
+            }
             startFireyParticles(playerId);
             player.sendMessage(color("&6Firey mode activated for &e" + durationSeconds + " seconds&6. Right-click again to launch a fireball visual."));
         }
 
-        long nextShot = playerCooldowns.getOrDefault(playerId, 0L);
+        long nextShot = fireyShotCooldowns.getOrDefault(playerId, 0L);
         if (nextShot > now) {
             player.sendMessage(color("&7Firey shot cooldown: &e" + Math.max(1, (nextShot - now + 999) / 1000) + "s"));
             return;
         }
 
         launchFireyVisual(player);
-
-        playerCooldowns.put(playerId, now + configManager.getFireyVisualCooldownSeconds() * 1000L);
-        savePlayerData();
+        fireyShotCooldowns.put(playerId, now + configManager.getFireyVisualCooldownSeconds() * 1000L);
         player.sendMessage(color("&6Firey launched a visual fireball. &7Next shot in " + configManager.getFireyVisualCooldownSeconds() + "s."));
     }
 
@@ -559,18 +823,41 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
             player.sendMessage(color("&cThere is not enough open space above you to activate Magneto."));
             return false;
         }
-        restoreGravity(player.getUniqueId());
-        originalGravity.put(player.getUniqueId(), player.hasGravity());
+
+        UUID playerId = player.getUniqueId();
+        restoreGravity(playerId);
+        originalGravity.put(playerId, player.hasGravity());
         if (!player.teleport(origin.clone().add(0, safeHeight, 0))) {
-            originalGravity.remove(player.getUniqueId());
+            originalGravity.remove(playerId);
             player.sendMessage(color("&cMagneto could not move you to a safe position."));
             return false;
         }
+
         player.setGravity(false);
         player.setVelocity(new Vector(0, 0, 0));
-        UUID playerId = player.getUniqueId();
-        BukkitTask task = Bukkit.getScheduler().runTaskLater(this, () -> restoreGravity(playerId), durationSeconds * 20L);
-        gravityTasks.put(playerId, task);
+        magnetoActiveUntil.put(playerId, System.currentTimeMillis() + durationSeconds * 1000L);
+
+        BukkitTask controlTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            Player online = Bukkit.getPlayer(playerId);
+            Long activeUntil = magnetoActiveUntil.get(playerId);
+            if (online == null || !online.isOnline() || activeUntil == null || activeUntil <= System.currentTimeMillis()) {
+                restoreGravity(playerId);
+                return;
+            }
+
+            if (online.isSneaking()) {
+                online.setGravity(true);
+            } else {
+                online.setGravity(false);
+                Vector velocity = online.getVelocity();
+                online.setVelocity(new Vector(velocity.getX(), 0.0D, velocity.getZ()));
+            }
+        }, 0L, 1L);
+        magnetoControlTasks.put(playerId, controlTask);
+
+        BukkitTask expiryTask = Bukkit.getScheduler().runTaskLater(this,
+                () -> restoreGravity(playerId), durationSeconds * 20L);
+        gravityTasks.put(playerId, expiryTask);
         return true;
     }
 
@@ -581,13 +868,18 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         int freezeTicks = freezeSeconds * 20;
         int frozenCount = 0;
         double radiusSquared = (double) radius * radius;
+
         for (Entity entity : player.getNearbyEntities(radius, radius, radius)) {
             if (!(entity instanceof Player target) || target.equals(player)) continue;
             if (target.getLocation().distanceSquared(player.getLocation()) > radiusSquared) continue;
+
             target.setFreezeTicks(Math.max(target.getFreezeTicks(), freezeTicks));
-            target.sendMessage(color("&bYou were frozen by &e" + player.getName() + "&b."));
+            createFrozenCage(target, freezeSeconds);
+            target.sendMessage(color("&bYou were frozen by &e" + player.getName() + "&b. The ice cage will melt in &e"
+                    + freezeSeconds + "s&b."));
             frozenCount++;
         }
+
         if (frozenCount == 0) {
             player.sendMessage(color("&7No other players are within &e" + radius + " blocks&7."));
             return false;
@@ -596,37 +888,223 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         return true;
     }
 
+    private void createFrozenCage(Player target, int durationSeconds) {
+        UUID targetId = target.getUniqueId();
+        releaseFrozen(targetId);
+
+        World world = target.getWorld();
+        int baseX = target.getLocation().getBlockX();
+        int baseY = target.getLocation().getBlockY();
+        int baseZ = target.getLocation().getBlockZ();
+        Set<UUID> displays = ConcurrentHashMap.newKeySet();
+
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (Math.abs(dx) != 1 && Math.abs(dz) != 1) continue;
+                for (int dy = 0; dy <= 1; dy++) {
+                    Location at = new Location(world, baseX + dx, baseY + dy, baseZ + dz);
+                    BlockDisplay display = world.spawn(at, BlockDisplay.class, blockDisplay -> {
+                        blockDisplay.setBlock(Material.ICE.createBlockData());
+                        blockDisplay.setPersistent(false);
+                        blockDisplay.setInvulnerable(true);
+                        blockDisplay.setGravity(false);
+                    });
+                    displays.add(display.getUniqueId());
+                }
+            }
+        }
+
+        frozenCages.put(targetId, new FrozenCage(world.getUID(), baseX, baseY, baseZ, displays));
+        BukkitTask cleanup = Bukkit.getScheduler().runTaskLater(this,
+                () -> releaseFrozen(targetId), durationSeconds * 20L);
+        frozenCleanupTasks.put(targetId, cleanup);
+    }
+
+    private void releaseFrozen(UUID playerId) {
+        BukkitTask cleanup = frozenCleanupTasks.remove(playerId);
+        if (cleanup != null) cleanup.cancel();
+
+        FrozenCage cage = frozenCages.remove(playerId);
+        if (cage != null) {
+            for (UUID displayId : cage.displayIds()) {
+                Entity display = Bukkit.getEntity(displayId);
+                if (display != null) display.remove();
+            }
+        }
+
+        Player target = Bukkit.getPlayer(playerId);
+        if (target != null && target.isOnline()) target.setFreezeTicks(0);
+    }
+
+    @EventHandler
+    public void onFrozenPlayerMove(PlayerMoveEvent event) {
+        FrozenCage cage = frozenCages.get(event.getPlayer().getUniqueId());
+        if (cage == null) return;
+
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        if (to == null) return;
+        boolean wrongWorld = to.getWorld() == null || !to.getWorld().getUID().equals(cage.worldId());
+        boolean outsideCell = to.getBlockX() != cage.blockX()
+                || to.getBlockZ() != cage.blockZ()
+                || to.getBlockY() < cage.blockY()
+                || to.getBlockY() > cage.blockY() + 1;
+
+        if (wrongWorld || outsideCell) event.setTo(from);
+    }
+
     private boolean activateArise(Player player, int durationSeconds) {
         int count = configManager.getAriseMobCount();
         int enchantedCount = configManager.getAriseEnchantedCount();
         String tier = configManager.getAriseArmorTier();
         World world = player.getWorld();
         Location center = player.getLocation();
+        long expiresAt = System.currentTimeMillis() + durationSeconds * 1000L;
         int spawned = 0;
+
         for (int index = 0; index < count; index++) {
             double angle = (Math.PI * 2.0D * index) / count;
             Location spawnAt = center.clone().add(Math.cos(angle) * 2.5D, 0, Math.sin(angle) * 2.5D);
             if (!spawnAt.getBlock().isPassable() || !spawnAt.clone().add(0, 1, 0).getBlock().isPassable()) continue;
+
             Entity entity = world.spawnEntity(spawnAt, EntityType.ZOMBIE);
             if (!(entity instanceof Zombie zombie)) {
                 entity.remove();
                 continue;
             }
+
             zombie.setCustomName(color("&5Arisen"));
             zombie.setCustomNameVisible(false);
             zombie.setCanPickupItems(false);
+            zombie.getPersistentDataContainer().set(arisenEntityKey, PersistentDataType.BYTE, (byte) 1);
+            zombie.getPersistentDataContainer().set(arisenExpiresAtKey, PersistentDataType.LONG, expiresAt);
+            zombie.getPersistentDataContainer().set(arisenOwnerKey, PersistentDataType.STRING, player.getUniqueId().toString());
+
             if (index < enchantedCount) equipArisenArmor(zombie, tier);
-            UUID entityId = zombie.getUniqueId();
-            arisenEntities.add(entityId);
-            Bukkit.getScheduler().runTaskLater(this, () -> {
-                Entity summoned = Bukkit.getEntity(entityId);
-                if (summoned != null) summoned.remove();
-                arisenEntities.remove(entityId);
-            }, durationSeconds * 20L);
+            scheduleArisenCleanup(zombie, expiresAt);
+            startArisenTargeting(zombie);
             spawned++;
         }
+
         player.sendMessage(color("&5Arise summoned &e" + spawned + " &5undead ally/allies for &e" + durationSeconds + " seconds&5."));
         return spawned > 0;
+    }
+
+    private boolean isArisen(Entity entity) {
+        Byte marker = entity.getPersistentDataContainer().get(arisenEntityKey, PersistentDataType.BYTE);
+        return marker != null && marker == (byte) 1;
+    }
+
+    private void scheduleArisenCleanup(Entity entity, long expiresAt) {
+        UUID entityId = entity.getUniqueId();
+        BukkitTask previous = arisenCleanupTasks.remove(entityId);
+        if (previous != null) previous.cancel();
+        arisenEntities.add(entityId);
+
+        long remainingMillis = expiresAt - System.currentTimeMillis();
+        if (remainingMillis <= 0L) {
+            entity.remove();
+            arisenEntities.remove(entityId);
+            return;
+        }
+
+        long delayTicks = Math.max(1L, (remainingMillis + 49L) / 50L);
+        BukkitTask task = Bukkit.getScheduler().runTaskLater(this, () -> {
+            arisenCleanupTasks.remove(entityId);
+            Entity loadedEntity = Bukkit.getEntity(entityId);
+            if (loadedEntity == null) {
+                // Its persistent expiry marker remains on disk. ChunkLoadEvent
+                // will schedule cleanup again or remove it immediately.
+                stopArisenTargeting(entityId);
+                return;
+            }
+
+            Long storedExpiry = loadedEntity.getPersistentDataContainer()
+                    .get(arisenExpiresAtKey, PersistentDataType.LONG);
+            if (storedExpiry == null || storedExpiry <= System.currentTimeMillis()) {
+                loadedEntity.remove();
+                stopArisenTargeting(entityId);
+                arisenEntities.remove(entityId);
+            } else {
+                scheduleArisenCleanup(loadedEntity, storedExpiry);
+                if (loadedEntity instanceof Zombie zombie) startArisenTargeting(zombie);
+            }
+        }, delayTicks);
+        arisenCleanupTasks.put(entityId, task);
+    }
+
+    private void cleanupArisenChunk(org.bukkit.Chunk chunk) {
+        long now = System.currentTimeMillis();
+        for (Entity entity : chunk.getEntities()) {
+            if (!isArisen(entity)) continue;
+            Long expiresAt = entity.getPersistentDataContainer().get(arisenExpiresAtKey, PersistentDataType.LONG);
+            if (expiresAt == null || expiresAt <= now) {
+                entity.remove();
+                stopArisenTargeting(entity.getUniqueId());
+                arisenEntities.remove(entity.getUniqueId());
+            } else {
+                scheduleArisenCleanup(entity, expiresAt);
+                if (entity instanceof Zombie zombie) startArisenTargeting(zombie);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onArisenTarget(EntityTargetLivingEntityEvent event) {
+        if (!powersActive || !(event.getEntity() instanceof Zombie zombie) || !isArisen(zombie)) return;
+        if (!isValidArisenTarget(zombie, event.getTarget())) event.setCancelled(true);
+    }
+
+    private void startArisenTargeting(Zombie zombie) {
+        UUID entityId = zombie.getUniqueId();
+        BukkitTask old = arisenTargetTasks.remove(entityId);
+        if (old != null) old.cancel();
+
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            Entity current = Bukkit.getEntity(entityId);
+            if (!(current instanceof Zombie livingZombie) || !isArisen(livingZombie)) {
+                stopArisenTargeting(entityId);
+                return;
+            }
+            if (!isValidArisenTarget(livingZombie, livingZombie.getTarget())) {
+                livingZombie.setTarget(findArisenTarget(livingZombie));
+            }
+        }, 1L, 20L);
+        arisenTargetTasks.put(entityId, task);
+    }
+
+    private void stopArisenTargeting(UUID entityId) {
+        BukkitTask task = arisenTargetTasks.remove(entityId);
+        if (task != null) task.cancel();
+    }
+
+    private boolean isValidArisenTarget(Zombie zombie, LivingEntity target) {
+        if (target == null || target.isDead() || !target.isValid() || target.equals(zombie) || isArisen(target)) return false;
+        if (target instanceof Player player) {
+            String owner = zombie.getPersistentDataContainer().get(arisenOwnerKey, PersistentDataType.STRING);
+            return owner == null || !owner.equals(player.getUniqueId().toString());
+        }
+        return target instanceof Monster;
+    }
+
+    private LivingEntity findArisenTarget(Zombie zombie) {
+        LivingEntity closest = null;
+        double closestDistance = Double.MAX_VALUE;
+        for (Entity nearby : zombie.getNearbyEntities(24.0D, 12.0D, 24.0D)) {
+            if (!(nearby instanceof LivingEntity living) || !isValidArisenTarget(zombie, living)) continue;
+            double distance = zombie.getLocation().distanceSquared(living.getLocation());
+            if (distance < closestDistance) {
+                closest = living;
+                closestDistance = distance;
+            }
+        }
+        return closest;
+    }
+
+    @EventHandler
+    public void onChunkLoad(ChunkLoadEvent event) {
+        if (!powersActive) return;
+        cleanupArisenChunk(event.getChunk());
     }
 
     private void equipArisenArmor(Zombie zombie, String tier) {
@@ -664,17 +1142,21 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         player.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, durationSeconds * 20,
                 configManager.getHulkStrengthAmplifier(), true, true, true));
         UUID playerId = player.getUniqueId();
-        fallImmunityUntil.put(playerId, System.currentTimeMillis() + durationSeconds * 1000L);
-        Bukkit.getScheduler().runTaskLater(this, () -> fallImmunityUntil.remove(playerId), durationSeconds * 20L);
+        long immunityExpiresAt = System.currentTimeMillis() + durationSeconds * 1000L;
+        fallImmunityUntil.put(playerId, immunityExpiresAt);
+        Bukkit.getScheduler().runTaskLater(this,
+                () -> fallImmunityUntil.remove(playerId, immunityExpiresAt),
+                durationSeconds * 20L);
         return true;
     }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        syncPlayerRank(event.getPlayer());
+        if (ranksActive) syncPlayerRank(event.getPlayer());
     }
 
     private void syncPlayerRank(Player player) {
+        if (!ranksActive || luckPerms == null) return;
         UUID playerId = player.getUniqueId();
         luckPerms.getUserManager().loadUser(playerId).whenComplete((user, error) -> {
             if (error != null) {
@@ -715,6 +1197,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerFallDamage(EntityDamageEvent event) {
+        if (!powersActive) return;
         if (!(event.getEntity() instanceof Player player) || event.getCause() != EntityDamageEvent.DamageCause.FALL) return;
         Long immuneUntil = fallImmunityUntil.get(player.getUniqueId());
         if (immuneUntil != null && immuneUntil > System.currentTimeMillis()) event.setCancelled(true);
@@ -722,9 +1205,12 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
+        if (!powersActive) return;
         UUID playerId = event.getPlayer().getUniqueId();
         restoreGravity(playerId);
+        releaseFrozen(playerId);
         fireyActiveUntil.remove(playerId);
+        fireyShotCooldowns.remove(playerId);
         BukkitTask fireyTask = fireyTasks.remove(playerId);
         if (fireyTask != null) fireyTask.cancel();
         fallImmunityUntil.remove(playerId);
@@ -733,6 +1219,9 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     private void restoreGravity(UUID playerId) {
         BukkitTask task = gravityTasks.remove(playerId);
         if (task != null) task.cancel();
+        BukkitTask controlTask = magnetoControlTasks.remove(playerId);
+        if (controlTask != null) controlTask.cancel();
+        magnetoActiveUntil.remove(playerId);
         Player player = Bukkit.getPlayer(playerId);
         Boolean restore = originalGravity.remove(playerId);
         if (player != null && restore != null) {
@@ -781,15 +1270,40 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         YamlConfiguration data = YamlConfiguration.loadConfiguration(file);
         loadUuidStringMap(data.getConfigurationSection("superpowers"), playerSuperpowers);
         loadUuidStringMap(data.getConfigurationSection("ranks"), playerRanks);
+
         ConfigurationSection cooldowns = data.getConfigurationSection("cooldowns");
-        if (cooldowns != null) {
-            for (String key : cooldowns.getKeys(false)) {
-                try {
-                    long until = cooldowns.getLong(key, 0L);
-                    if (until > System.currentTimeMillis()) playerCooldowns.put(UUID.fromString(key), until);
-                } catch (IllegalArgumentException exception) {
-                    getLogger().warning("Ignoring invalid UUID in cooldown storage: " + key);
+        if (cooldowns == null) return;
+
+        long now = System.currentTimeMillis();
+        for (String playerKey : cooldowns.getKeys(false)) {
+            UUID playerId;
+            try {
+                playerId = UUID.fromString(playerKey);
+            } catch (IllegalArgumentException exception) {
+                getLogger().warning("Ignoring invalid UUID in cooldown storage: " + playerKey);
+                continue;
+            }
+
+            ConfigurationSection perPower = cooldowns.getConfigurationSection(playerKey);
+            if (perPower == null) {
+                // Older builds stored one global timestamp per player. Preserve
+                // any still-active cooldown as a temporary legacy floor.
+                long legacyUntil = cooldowns.getLong(playerKey, 0L);
+                String previouslyEquippedPower = playerSuperpowers.get(playerId);
+                // Older releases shared one cooldown across every power. Migrate
+                // it only to the power that was equipped when the old data saved.
+                // A dismissed player has no way to identify which power owned it,
+                // so discard that ambiguous legacy timestamp rather than blocking
+                // every newly purchased power.
+                if (legacyUntil > now && previouslyEquippedPower != null) {
+                    setCooldownUntil(playerId, previouslyEquippedPower, legacyUntil);
                 }
+                continue;
+            }
+
+            for (String powerId : perPower.getKeys(false)) {
+                long until = perPower.getLong(powerId, 0L);
+                if (until > now) setCooldownUntil(playerId, powerId, until);
             }
         }
     }
@@ -808,6 +1322,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
     }
 
     private boolean savePlayerData() {
+        if (!superpowerFeaturesActive) return true;
         if (getDataFolder() != null && !getDataFolder().exists() && !getDataFolder().mkdirs()) {
             getLogger().severe("Could not create plugin data directory.");
             return false;
@@ -816,9 +1331,9 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         playerSuperpowers.forEach((uuid, power) -> data.set("superpowers." + uuid, power));
         playerRanks.forEach((uuid, rank) -> data.set("ranks." + uuid, rank));
         long now = System.currentTimeMillis();
-        playerCooldowns.forEach((uuid, until) -> {
-            if (until > now) data.set("cooldowns." + uuid, until);
-        });
+        playerCooldowns.forEach((uuid, powerEntries) -> powerEntries.forEach((powerId, until) -> {
+            if (until > now) data.set("cooldowns." + uuid + "." + powerId, until);
+        }));
         try {
             data.save(new File(getDataFolder(), "players.yml"));
             return true;
@@ -828,12 +1343,18 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         }
     }
 
-    private static String formatMoney(double amount) {
-        return new DecimalFormat("#,##0.##").format(amount);
+    private String formatMoney(double amount) {
+        return configManager.formatCurrency(amount);
     }
 
     private static String color(String text) {
         return ChatColor.translateAlternateColorCodes('&', text == null ? "" : text);
+    }
+
+    private record FrozenCage(UUID worldId, int blockX, int blockY, int blockZ, Set<UUID> displayIds) {
+        private FrozenCage {
+            displayIds = Set.copyOf(displayIds);
+        }
     }
 
     @FunctionalInterface

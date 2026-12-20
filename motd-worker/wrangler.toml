@@ -1,0 +1,11 @@
+name = "anobank-motd-guard"
+main = "src/index.js"
+compatibility_date = "2026-12-16"
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+# Wrangler automatically provisions this namespace on first deploy and writes its ID here.
+[[kv_namespaces]]
+binding = "MOTD_STORE"

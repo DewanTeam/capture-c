@@ -14,6 +14,7 @@ import org.bukkit.entity.Player;
 
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +29,8 @@ public final class RankService {
     private final Economy economy;
     private final LuckPerms luckPerms;
     private final Set<UUID> lockedPlayers = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, RankChange> pendingAppliedChanges = new ConcurrentHashMap<>();
+    private volatile boolean shuttingDown;
 
     public RankService(SuperpowerPlugin plugin, ConfigManager config, Economy economy, LuckPerms luckPerms) {
         this.plugin = plugin;
@@ -66,7 +69,7 @@ public final class RankService {
             return;
         }
         if (!economy.has(buyer, price)) {
-            buyer.sendMessage(color("&cYou do not have enough money. &7Price: &e" + format(price) + " coins"));
+            buyer.sendMessage(color("&cYou do not have enough money. &7Price: &e" + format(price)));
             return;
         }
 
@@ -85,14 +88,45 @@ public final class RankService {
         }
 
         buyer.sendMessage(color("&7Checking LuckPerms and applying &e" + config.getRankName(rankId) + "&7..."));
-        applyRank(recipientId, rankId, groupName).whenComplete((change, error) ->
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    if (error != null) {
+        applyRank(recipientId, rankId, groupName).whenComplete((change, error) -> {
+            if (error != null) {
+                if (shuttingDown || !plugin.isEnabled()) {
+                    release(buyerId, recipientId);
+                    plugin.getLogger().log(Level.WARNING,
+                            "Rank assignment completed with an error while the plugin was shutting down for " + recipientId,
+                            unwrap(error));
+                    return;
+                }
+                try {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
                         release(buyerId, recipientId);
                         buyer.sendMessage(color("&cThe rank could not be applied. No money was taken. &7Check that the LuckPerms group '" + groupName + "' exists and that this is an upgrade."));
                         plugin.getLogger().log(Level.WARNING, "Failed to apply LuckPerms rank " + rankId + " to " + recipientId, unwrap(error));
+                    });
+                } catch (RuntimeException schedulingError) {
+                    plugin.getLogger().log(Level.WARNING,
+                            "Could not schedule rank-failure feedback because the plugin is shutting down.",
+                            schedulingError);
+                }
+                return;
+            }
+
+            // Keep the saved LuckPerms mutation visible to onDisable until the
+            // economy and transaction record are committed on the main thread.
+            pendingAppliedChanges.put(recipientId, change);
+            if (shuttingDown || !plugin.isEnabled()) {
+                rollbackPendingAfterShutdown(recipientId, change);
+                return;
+            }
+
+            try {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (shuttingDown || !plugin.isEnabled()) {
+                        rollbackPendingAfterShutdown(recipientId, change);
                         return;
                     }
+                    // If shutdown already claimed this mutation, never charge.
+                    if (!pendingAppliedChanges.remove(recipientId, change)) return;
 
                     OfflinePlayer payer = Bukkit.getOfflinePlayer(buyerId);
                     EconomyResponse response = economy.withdrawPlayer(payer, price);
@@ -109,38 +143,32 @@ public final class RankService {
                         return;
                     }
 
-                    String previousStoredRank = plugin.getStoredRank(recipientId);
                     boolean rankSaved = plugin.storeRank(recipientId, rankId);
                     boolean transactionSaved = rankSaved && plugin.appendRankTransaction(
                             gift ? "gift" : "purchase", buyerId, recipientId, rankId, price);
 
                     if (!transactionSaved) {
-                        plugin.getLogger().severe("Could not persist rank transaction for payer " + buyerId + " and recipient " + recipientId + ". Starting rollback and refund.");
-                        if (previousStoredRank == null) plugin.removeStoredRank(recipientId);
-                        else plugin.storeRank(recipientId, previousStoredRank);
-                        rollback(change).whenComplete((ignored, rollbackError) -> Bukkit.getScheduler().runTask(plugin, () -> {
-                            if (rollbackError == null) {
-                                EconomyResponse refund = economy.depositPlayer(payer, price);
-                                if (!refund.transactionSuccess()) {
-                                    plugin.getLogger().severe("Refund failed for " + buyerId + " after rank persistence failure: " + refund.errorMessage);
-                                    buyer.sendMessage(color("&cThe rank transaction needs administrator attention. Please contact staff."));
-                                } else {
-                                    buyer.sendMessage(color("&cThe transaction could not be saved. Your payment was refunded and the rank was reverted."));
-                                }
-                            } else {
-                                plugin.getLogger().log(Level.SEVERE, "Rank rollback failed after persistence failure; payment was retained and rank may already be applied.", unwrap(rollbackError));
-                                buyer.sendMessage(color("&cYour rank was applied and payment processed, but transaction storage failed. Please contact an administrator."));
-                            }
-                            release(buyerId, recipientId);
-                        }));
+                        // LuckPerms assignment and payment already succeeded. Do not attempt a compensating
+                        // rollback/refund when only the audit write failed: a rollback failure or shutdown
+                        // race could otherwise leave the recipient with a free rank.
+                        plugin.getLogger().severe("Rank " + rankId + " was applied to " + recipientId
+                                + " and " + price + " was charged to " + buyerId
+                                + ", but rank/audit persistence did not complete. Keeping the rank and payment; staff must reconcile the transaction.");
+                        release(buyerId, recipientId);
+                        buyer.sendMessage(color("&eYour rank was applied and payment was taken, but its transaction record could not be saved. Staff have been notified."));
+                        if (gift) {
+                            recipient.sendMessage(color("&aYou received the " + config.getRankName(rankId)
+                                    + " &arank from &e" + buyer.getName()
+                                    + "&a. Staff were notified about a transaction-history issue."));
+                        }
                         return;
                     }
 
                     release(buyerId, recipientId);
                     String rankName = color(config.getRankName(rankId));
                     String success = gift
-                            ? "&aYou gifted " + rankName + " &ato &e" + recipient.getName() + "&a for &e" + format(price) + " coins."
-                            : "&aYou purchased " + rankName + " &afor &e" + format(price) + " coins.";
+                            ? "&aYou gifted " + rankName + " &ato &e" + recipient.getName() + "&a for &e" + format(price) + "."
+                            : "&aYou purchased " + rankName + " &afor &e" + format(price) + ".";
                     buyer.sendMessage(color(success));
                     if (gift) {
                         recipient.sendMessage(color("&aYou received the " + rankName + " &arank from &e" + buyer.getName() + "&a!"));
@@ -148,7 +176,36 @@ public final class RankService {
                     } else {
                         buyer.sendMessage(color("&7This rank adds &e+" + config.getRankDurationBonus(rankId) + " seconds &7to timed superpower effects."));
                     }
-                }));
+                });
+            } catch (RuntimeException schedulingError) {
+                plugin.getLogger().log(Level.WARNING,
+                        "Could not schedule the economy step for rank " + rankId + "; rolling the LuckPerms change back.",
+                        schedulingError);
+                rollbackPendingAfterShutdown(recipientId, change);
+            }
+        });
+    }
+
+    /** Prevents a saved LuckPerms change from being left unpaid if shutdown interrupts the main-thread callback. */
+    public void shutdown() {
+        shuttingDown = true;
+        for (Map.Entry<UUID, RankChange> entry : pendingAppliedChanges.entrySet()) {
+            rollbackPendingAfterShutdown(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void rollbackPendingAfterShutdown(UUID recipientId, RankChange change) {
+        if (!pendingAppliedChanges.remove(recipientId, change)) return;
+        rollback(change).whenComplete((ignored, rollbackError) -> {
+            if (rollbackError != null) {
+                plugin.getLogger().log(Level.SEVERE,
+                        "Could not roll back an unpaid rank assignment during shutdown for " + recipientId,
+                        unwrap(rollbackError));
+            } else {
+                plugin.getLogger().warning(
+                        "Rolled back an unpaid rank assignment because SuperpowerPlugin was shutting down for " + recipientId);
+            }
+        });
     }
 
     private CompletableFuture<RankChange> applyRank(UUID userId, String rankId, String groupName) {
@@ -289,8 +346,8 @@ public final class RankService {
         return current;
     }
 
-    private static String format(double value) {
-        return value == Math.rint(value) ? String.format(Locale.US, "%.0f", value) : String.format(Locale.US, "%.2f", value);
+    private String format(double value) {
+        return config.formatCurrency(value);
     }
 
     private static String color(String text) {
