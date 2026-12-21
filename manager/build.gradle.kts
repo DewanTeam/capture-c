@@ -18,6 +18,10 @@ tasks.withType<JavaCompile>().configureEach {
     options.release.set(25)
 }
 
+repositories {
+    mavenCentral()
+}
+
 dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")
 }
