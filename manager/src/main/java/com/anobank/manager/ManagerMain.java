@@ -58,9 +58,10 @@ public final class ManagerMain {
     addService("limbo");
 
     int gatewayPort = gatewayPort();
-    List<String> trustedTcpShieldCidrs = csvSetting("anobank.manager.gateway.tcpshield-cidrs", "");
+    List<String> trustedTcpShieldCidrs = gatewayPort == 0 ? List.of() : loadTrustedTcpShieldCidrs();
+    String gatewayBindAddress = gatewayBindAddress();
     gateway = gatewayPort == 0 ? null : new TcpFailoverGateway(
-        setting("anobank.manager.gateway.bind", "0.0.0.0"), gatewayPort,
+        gatewayBindAddress, gatewayPort,
         setting("anobank.manager.gateway.paperproxy-host", "127.0.0.1"),
         intSetting("anobank.manager.gateway.paperproxy-port", 25565, 1, 65535),
         setting("anobank.manager.gateway.limbo-host", "127.0.0.1"),
@@ -172,7 +173,7 @@ public final class ManagerMain {
         case "help" -> System.out.println("[manager] !manager help | status | start <service> | stop <service> | restart <service> | gateway [status|paperproxy|limbo] | shutdown; normal lines go to PaperProxy; typing end makes PaperProxy restart after exit; !limbo <command> targets Limbo. A bare stop is reserved for FreePanel shutdown.");
         case "status" -> { for (ManagedService s : services.values()) System.out.println("[manager] " + s.statusJson()); if (gateway != null) System.out.println("[manager] gateway " + gateway.status()); }
         case "gateway" -> {
-          if (gateway == null) System.out.println("[gateway] disabled; configure SERVER_PORT or -Danobank.manager.gateway.port.");
+          if (gateway == null) System.out.println("[gateway] disabled; this host must provide SERVER_PORT or server-port in server.properties.");
           else if (target.equals("status") || target.isEmpty()) System.out.println("[gateway] " + gateway.status());
           else if (target.equals("limbo")) { gateway.paperProxyStopping(); System.out.println("[gateway] new connections routed to Limbo."); }
           else if (target.equals("paperproxy")) { gateway.paperProxyStarting(); System.out.println("[gateway] PaperProxy selected when its local listener is ready."); }
@@ -633,16 +634,27 @@ public final class ManagerMain {
     }
   }
 
+  private String gatewayBindAddress() {
+    // Prefer vanilla server.properties. Some panels leave server-ip blank and expose
+    // SERVER_IP instead; blank still means all interfaces.
+    String configured = serverProperties.getProperty("server-ip");
+    if (configured == null || configured.isBlank()) configured = System.getenv("SERVER_IP");
+    return configured == null || configured.isBlank() ? "0.0.0.0" : configured.trim();
+  }
+
   private int gatewayPort() {
-    String configured = setting("anobank.manager.gateway.port", System.getenv("SERVER_PORT"));
+    // The panel allocation is authoritative. server-port is the fallback for
+    // hosts that write the allocation into server.properties instead of an env var.
+    String configured = System.getenv("SERVER_PORT");
+    if (configured == null || configured.isBlank()) configured = serverProperties.getProperty("server-port");
     if (configured == null || configured.isBlank()) return 0;
     try {
       int port = Integer.parseInt(configured.trim());
       if (port == 0) return 0;
-      if (port < 1 || port > 65535) throw new IllegalArgumentException("Gateway public port must be between 1 and 65535.");
+      if (port < 1 || port > 65535) throw new IllegalArgumentException("SERVER_PORT/server-port must be between 1 and 65535.");
       return port;
     } catch (NumberFormatException exception) {
-      throw new IllegalArgumentException("Gateway public port must be an integer.", exception);
+      throw new IllegalArgumentException("SERVER_PORT/server-port must be an integer.", exception);
     }
   }
 
@@ -664,9 +676,93 @@ public final class ManagerMain {
   private List<String> csvSetting(String name, String fallback) {
     String value = setting(name, fallback);
     if (value == null || value.isBlank()) return List.of();
+    String normalized = stripConfigQuotes(value);
     List<String> result = new ArrayList<>();
-    for (String entry : value.split(",")) if (!entry.isBlank()) result.add(entry.trim());
+    for (String entry : normalized.split("[,\\r\\n]+")) {
+      String cleaned = stripConfigQuotes(entry);
+      if (!cleaned.isBlank()) result.add(cleaned);
+    }
     return List.copyOf(result);
+  }
+
+  private List<String> loadTrustedTcpShieldCidrs() throws IOException {
+    List<String> configured = csvSetting("anobank.manager.gateway.tcpshield-cidrs", "");
+    if (configured.isEmpty()) return List.of();
+
+    List<String> resolved = new ArrayList<>();
+    for (String entry : configured) {
+      if (entry.startsWith("https://")) resolved.addAll(downloadTcpShieldCidrs(entry));
+      else resolved.add(entry);
+      if (resolved.size() > 256) throw new IOException("TCPShield CIDR configuration exceeds 256 entries.");
+    }
+    System.out.println("[gateway] loaded " + resolved.size() + " trusted TCPShield CIDR(s).");
+    return List.copyOf(resolved);
+  }
+
+  private static List<String> downloadTcpShieldCidrs(String source) throws IOException {
+    final URI uri;
+    try {
+      uri = URI.create(source);
+    } catch (IllegalArgumentException exception) {
+      throw new IOException("Invalid TCPShield CIDR source URL.", exception);
+    }
+    if (!"https".equalsIgnoreCase(uri.getScheme())
+        || !"tcpshield.com".equalsIgnoreCase(uri.getHost())
+        || !"/v4/".equals(uri.getPath())
+        || uri.getUserInfo() != null || uri.getPort() != -1
+        || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+      throw new IOException("TCPShield CIDR URL must be the official HTTPS endpoint https://tcpshield.com/v4/.");
+    }
+
+    HttpClient client = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .build();
+    HttpRequest request = HttpRequest.newBuilder(uri)
+        .timeout(Duration.ofSeconds(8))
+        .header("Accept", "text/plain")
+        .header("User-Agent", "ANOBank-PaperProxy-Manager/4.1")
+        .GET()
+        .build();
+
+    final HttpResponse<String> response;
+    try {
+      response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      throw new IOException("Interrupted while downloading TCPShield CIDRs.", exception);
+    }
+
+    if (response.statusCode() != 200) {
+      throw new IOException("TCPShield CIDR endpoint returned HTTP " + response.statusCode() + ".");
+    }
+    String body = response.body();
+    if (body == null || body.isBlank() || body.length() > 64 * 1024) {
+      throw new IOException("TCPShield CIDR endpoint returned an empty or oversized response.");
+    }
+    if (!body.isEmpty() && body.charAt(0) == 0xFEFF) body = body.substring(1);
+
+    List<String> entries = new ArrayList<>();
+    for (String line : body.split("\\\\R")) {
+      String trimmed = stripConfigQuotes(line);
+      if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+      for (String token : trimmed.split("\\\\s+")) {
+        if (token.startsWith("#")) break;
+        if (!token.isBlank()) entries.add(token);
+        if (entries.size() > 256) throw new IOException("TCPShield CIDR endpoint returned too many entries.");
+      }
+    }
+    if (entries.isEmpty()) throw new IOException("TCPShield CIDR endpoint did not return any CIDR entries.");
+    return List.copyOf(entries);
+  }
+
+  private static String stripConfigQuotes(String value) {
+    String result = value == null ? "" : value.trim();
+    // Java Properties does not treat quote characters specially. Remove paired or stray
+    // wrapping quotes so copied CIDRs remain numeric literals.
+    while (result.startsWith("\"") || result.startsWith("'")) result = result.substring(1).trim();
+    while (result.endsWith("\"") || result.endsWith("'")) result = result.substring(0, result.length() - 1).trim();
+    return result;
   }
 
   private static String safeError(Throwable e) {

@@ -445,7 +445,12 @@ final class TcpFailoverGateway implements AutoCloseable {
     private record Cidr(InetAddress network, int prefixBits) {
         static Cidr parse(String value) throws IOException {
             if (value == null || value.isBlank()) throw new IllegalArgumentException("CIDR is blank");
-            String[] pieces = value.trim().split("/", -1);
+            String normalized = value.trim();
+            while (normalized.startsWith("\"") || normalized.startsWith("'")) normalized = normalized.substring(1).trim();
+            while (normalized.endsWith("\"") || normalized.endsWith("'")) normalized = normalized.substring(0, normalized.length() - 1).trim();
+            String[] pieces = normalized.split("/", -1);
+            if (!pieces[0].matches("[0-9A-Fa-f:.]+"))
+                throw new IllegalArgumentException("CIDR address must be a numeric IPv4 or IPv6 literal");
             InetAddress network = InetAddress.getByName(pieces[0]);
             int bits = network.getAddress().length * 8;
             int prefix = pieces.length == 1 ? bits : Integer.parseInt(pieces[1]);

@@ -13,7 +13,7 @@ Build output: `manager/build/libs/ANOBank-PaperProxy-Manager.jar`.
 - Limbo JAR: `/home/container/limbo.jar`.
 - PaperProxy plugins: `/home/container/paperproxy/plugins/`.
 
-The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. It is stopped 45 seconds after its last active fallback relay closes; a new fallback connection cancels the pending stop. If TCPShield Proxy Protocol v2 is disabled, the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled, configure the official TCPShield source CIDRs so the gateway can verify and consume the header.
+The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. It is stopped 45 seconds after its last active fallback relay closes; a new fallback connection cancels the pending stop. If TCPShield Proxy Protocol v2 is disabled, leave `anobank.manager.gateway.tcpshield-cidrs` empty; the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled on the TCPShield backend set, configure `https://tcpshield.com/v4/` as shown above so the manager downloads the current official CIDRs at startup and can verify and consume the incoming v2 header. The download is refreshed each time the manager starts.
 
 ## HidenCloud main process
 
@@ -23,7 +23,12 @@ Run the standalone manager from `/home/container`:
 java -jar ANOBank-PaperProxy-Manager.jar
 ```
 
-HidenCloud should assign the public port as `SERVER_PORT`. The manager also accepts `anobank.manager.gateway.port` from `server.properties` or a JVM `-D` argument. JVM system properties take precedence over the read-only `server.properties` file, followed by environment values and built-in defaults.
+The manager uses the host's existing public allocation automatically:
+
+- Public port: `SERVER_PORT` environment variable first, then vanilla `server-port` from `server.properties`.
+- Bind address: vanilla `server-ip` from `server.properties`; if blank, `SERVER_IP`; if both are blank, `0.0.0.0` (all container interfaces).
+
+Do not configure a separate `anobank.manager.gateway.port` or `anobank.manager.gateway.bind`. The panel allocation is the gateway listener. PaperProxy and Limbo continue using their separate internal loopback ports.
 
 The manager never creates, edits, deletes, or rewrites `server.properties`.
 
@@ -32,9 +37,9 @@ The manager never creates, edits, deletes, or rewrites `server.properties`.
 Add any settings you need to the existing `/home/container/server.properties`. Do not delete the file; HidenCloud may regenerate it.
 
 ```properties
-# Public gateway. If omitted, SERVER_PORT is used.
-anobank.manager.gateway.bind=0.0.0.0
-anobank.manager.gateway.port=24633
+# Public listener port/address are read from the host allocation and server.properties.
+# SERVER_PORT wins over server-port; server-ip is used for the bind address.
+# Do not add an anobank.manager.gateway.port or anobank.manager.gateway.bind setting.
 
 # Manager console log: /home/container/logs/latest.txt.
 # Previous runs and 16 MiB rotations are gzipped under logs/archive and deleted after 7 hours.
@@ -61,16 +66,22 @@ anobank.manager.limbo.xmx=256M
 # Use the branch to install from during development. Change to main after PR #1 is merged.
 anobank.manager.companion.branch=feature/superpower-plugin
 
-# IMPORTANT: paste the current official TCPShield IPv4/IPv6 CIDR ranges here.
-# Do not guess, use example addresses, or leave stale CIDRs in production.
-# An empty value rejects all incoming PROXY protocol headers but permits direct clients.
-anobank.manager.gateway.tcpshield-cidrs=
+# If TCPShield Proxy Protocol v2 is enabled on the TCPShield backend set,
+# the manager can download the current official IPv4 CIDRs automatically:
+anobank.manager.gateway.tcpshield-cidrs=https://tcpshield.com/v4/
+#
+# Alternatively, paste CIDRs manually, comma-separated, WITHOUT quotation marks:
+# anobank.manager.gateway.tcpshield-cidrs=198.178.119.0/24,104.234.6.0/25
+#
+# Keep this property empty when TCPShield Proxy Protocol v2 is OFF.
+# An empty value rejects incoming PROXY protocol headers but permits direct clients.
+
 ```
 
 Equivalent settings can be provided as JVM arguments, for example:
 
 ```sh
-java -Danobank.manager.gateway.port=24633 -Danobank.manager.companion.branch=feature/superpower-plugin -jar ANOBank-PaperProxy-Manager.jar
+java -Danobank.manager.companion.branch=main -jar ANOBank-PaperProxy-Manager.jar
 ```
 
 With TCPShield Proxy Protocol **OFF**, leave `anobank.manager.gateway.tcpshield-cidrs=` empty. The gateway accepts ordinary TCP and does not expect a PROXY v2 header. For traffic that passes through TCPShield without v2 metadata, the gateway cannot recover the player's original IP; it sees the TCPShield edge address. Direct-to-gateway clients still have their real socket IP.
