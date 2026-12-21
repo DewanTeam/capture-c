@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a single BushSMP resource pack from the current logo pack and NoteBlockAPI instruments."""
+"""Refresh the published BushSMP resource pack with the latest NoteBlockAPI instruments and logo."""
 from __future__ import annotations
 
 import argparse

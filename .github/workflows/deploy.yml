@@ -126,7 +126,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pack-input
-          curl --fail --location --retry 3 --output pack-input/bushsmp-logo-pack.zip "https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp-logo-pack.zip"
+          curl --fail --location --retry 3 --output pack-input/bushsmp-base.zip "https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp.zip"
           curl --fail --location --retry 3 --output pack-input/logo.png "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/assets/logo/logo.png"
           curl --fail --location --retry 3 --output pack-input/Instruments.zip "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/Instruments.zip"
           curl --fail --location --retry 3 --output pack-input/website-LICENSE "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/LICENSE"
@@ -134,7 +134,7 @@ jobs:
       - name: Merge and validate resource pack
         run: |
           python scripts/build_bushsmp_pack.py \
-            --base pack-input/bushsmp-logo-pack.zip \
+            --base pack-input/bushsmp-base.zip \
             --logo pack-input/logo.png \
             --instruments pack-input/Instruments.zip \
             --website-license pack-input/website-LICENSE \

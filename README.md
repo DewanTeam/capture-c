@@ -139,7 +139,7 @@ If G does nothing, first confirm the player's client is 1.21.6+, the backend is 
 
 ## BushSMP resource pack
 
-A single merged resource pack is generated as `bushsmp.zip` for the server's single `server.properties` `resource-pack=` URL. The build merges the existing BushSMP logo pack with NoteBlockAPI's Instruments resource pack and creates a 256×256 `pack.png` from the BushSMP website logo. Third-party attribution and licence files are included in the pack. After the GitHub Actions resource-pack job succeeds, use:
+A single merged resource pack is generated as `bushsmp.zip` for the server's single `server.properties` `resource-pack=` URL. Each build starts from the currently published BushSMP pack (which already contains the logo assets and previous instrument resources), merges in the current NoteBlockAPI Instruments resources without overwriting existing BushSMP files, and regenerates a 256×256 `pack.png` from the BushSMP website logo. Third-party attribution and licence files are included in the pack. After the GitHub Actions resource-pack job succeeds, use:
 
 `https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp.zip`
 
