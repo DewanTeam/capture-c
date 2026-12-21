@@ -18,6 +18,14 @@ tasks.withType<JavaCompile>().configureEach {
     options.release.set(25)
 }
 
+dependencies {
+    testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+
 tasks.named<Jar>("jar") {
     archiveFileName.set("ANOBank-PaperProxy-Manager.jar")
     manifest {
