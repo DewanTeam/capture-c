@@ -678,24 +678,34 @@ public final class ManagerMain {
     if (value == null || value.isBlank()) return List.of();
     String normalized = stripConfigQuotes(value);
     List<String> result = new ArrayList<>();
-    for (String entry : normalized.split("[,\\r\\n]+")) {
-      String cleaned = stripConfigQuotes(entry);
-      if (!cleaned.isBlank()) result.add(cleaned);
+    for (String line : normalized.split("[\\r\\n]+")) {
+      int comment = line.indexOf('#');
+      if (comment >= 0) line = line.substring(0, comment);
+      for (String entry : line.split(",")) {
+        String cleaned = stripConfigQuotes(entry);
+        if (!cleaned.isBlank()) result.add(cleaned);
+      }
     }
     return List.copyOf(result);
   }
 
   private List<String> loadTrustedTcpShieldCidrs() throws IOException {
-    List<String> configured = csvSetting("anobank.manager.gateway.tcpshield-cidrs", "");
-    if (configured.isEmpty()) return List.of();
+    boolean autoFetch = booleanSetting("anobank.manager.gateway.tcpshield-auto-fetch", true);
+    List<String> configured = csvSetting("anobank.manager.gateway.tcpshield-cidrs", null);
+    // Keep the old property name working so existing server.properties files do not need an immediate rewrite.
+    if (configured.isEmpty()) configured = csvSetting("tcp.cidr.anobank", "");
 
-    List<String> resolved = new ArrayList<>();
+    Set<String> resolved = new LinkedHashSet<>();
+    if (autoFetch) resolved.addAll(downloadTcpShieldCidrs("https://tcpshield.com/v4/"));
     for (String entry : configured) {
       if (entry.startsWith("https://")) resolved.addAll(downloadTcpShieldCidrs(entry));
       else resolved.add(entry);
       if (resolved.size() > 256) throw new IOException("TCPShield CIDR configuration exceeds 256 entries.");
     }
-    System.out.println("[gateway] loaded " + resolved.size() + " trusted TCPShield CIDR(s).");
+    if (resolved.size() > 256) throw new IOException("TCPShield CIDR configuration exceeds 256 entries.");
+    System.out.println("[gateway] loaded " + resolved.size() + " trusted TCPShield CIDR(s)"
+        + (autoFetch ? " (automatic TCPShield v4 fetch enabled)." : "."));
+    if (resolved.isEmpty()) System.out.println("[gateway] no trusted PROXYv2 sources are configured; plain direct Minecraft connections only.");
     return List.copyOf(resolved);
   }
 
@@ -721,7 +731,7 @@ public final class ManagerMain {
     HttpRequest request = HttpRequest.newBuilder(uri)
         .timeout(Duration.ofSeconds(8))
         .header("Accept", "text/plain")
-        .header("User-Agent", "ANOBank-PaperProxy-Manager/4.1")
+        .header("User-Agent", "ANOBank-PaperProxy-Manager/4.2")
         .GET()
         .build();
 
@@ -743,10 +753,10 @@ public final class ManagerMain {
     if (!body.isEmpty() && body.charAt(0) == 0xFEFF) body = body.substring(1);
 
     List<String> entries = new ArrayList<>();
-    for (String line : body.split("\\\\R")) {
+    for (String line : body.split("\\R")) {
       String trimmed = stripConfigQuotes(line);
       if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
-      for (String token : trimmed.split("\\\\s+")) {
+      for (String token : trimmed.split("\\s+")) {
         if (token.startsWith("#")) break;
         if (!token.isBlank()) entries.add(token);
         if (entries.size() > 256) throw new IOException("TCPShield CIDR endpoint returned too many entries.");
