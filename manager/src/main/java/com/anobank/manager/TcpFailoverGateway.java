@@ -295,7 +295,8 @@ final class TcpFailoverGateway implements AutoCloseable {
         InetAddress destination = InetAddress.getByAddress(destinationBytes);
         int sourcePort = unsignedShort(payload, ipLength * 2);
         int destinationPort = unsignedShort(payload, ipLength * 2 + 2);
-        if (sourcePort < 1 || destinationPort < 1) throw new SecurityException("PROXYv2 contains an invalid port");
+        // PROXY protocol uses zero when a source or destination port is unknown.
+        // Preserve the 16-bit values instead of rejecting an otherwise valid TCP header.
 
         validateMinecraftHandshake(input);
         return new ClientAddress(input, source, destination, sourcePort, destinationPort, true);
