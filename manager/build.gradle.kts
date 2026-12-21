@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "com.anobank"
-version = "4.2.0"
+version = "4.2.1"
 
 java {
     toolchain {
@@ -24,6 +24,7 @@ repositories {
 
 dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.12.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.2")
 }
 
 tasks.test {
