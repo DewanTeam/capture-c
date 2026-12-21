@@ -1,12 +1,12 @@
 # ANOBank PaperProxy Manager
 
-This is a **separate standalone executable JAR**. HidenCloud runs this process as the server's main process from `/home/container`. It is not loaded as a Paper or Velocity plugin.
+This is a **separate standalone executable JAR**. The hosting panel runs this process as the container's main process. It is not loaded as a Paper or Velocity plugin.
 
 Build output: `manager/build/libs/ANOBank-PaperProxy-Manager.jar`.
 
 ## Runtime topology
 
-- Public listener: HidenCloud allocated port, normally `24633`.
+- Public listener: the hosting panel's allocated port, read from `SERVER_PORT` first and `server-port` as a fallback.
 - PaperProxy: `127.0.0.1:25565`, working directory `/home/container/paperproxy`.
 - Limbo: `127.0.0.1:30000`, working directory `/home/container/limbo`; started on demand after PaperProxy failover by default.
 - PaperProxy JAR: `/home/container/paperproxy.jar`.
@@ -15,7 +15,7 @@ Build output: `manager/build/libs/ANOBank-PaperProxy-Manager.jar`.
 
 The gateway prefers PaperProxy when its route is enabled and the local port accepts a connection. When PaperProxy is stopped, starting, or unreachable, the gateway requests a Limbo start and waits for its local listener before relaying the player stream. Limbo is not auto-started unless explicitly configured. It is stopped 45 seconds after its last active fallback relay closes; a new fallback connection cancels the pending stop. If TCPShield Proxy Protocol v2 is disabled, leave `anobank.manager.gateway.tcpshield-cidrs` empty; the gateway accepts ordinary TCP and the upstream TCPShield edge address is all it can see for proxied connections. If v2 is enabled on the TCPShield backend set, configure `https://tcpshield.com/v4/` as shown above so the manager downloads the current official CIDRs at startup and can verify and consume the incoming v2 header. The download is refreshed each time the manager starts.
 
-## HidenCloud main process
+## Hosting panel main process
 
 Run the standalone manager from `/home/container`:
 
@@ -23,7 +23,7 @@ Run the standalone manager from `/home/container`:
 java -jar ANOBank-PaperProxy-Manager.jar
 ```
 
-The manager uses the host's existing public allocation automatically:
+The Manager uses the host's existing public allocation automatically. In the TCPShield backend set, point to the container's **public allocation hostname or IP and allocated port** (for example, `hostname:26376` only when that is the assigned allocation). Do not use the internal PaperProxy address `127.0.0.1:25565` as the TCPShield origin. A hostname is acceptable when TCPShield can resolve it.
 
 - Public port: `SERVER_PORT` environment variable first, then vanilla `server-port` from `server.properties`.
 - Bind address: vanilla `server-ip` from `server.properties`; if blank, `SERVER_IP`; if both are blank, `0.0.0.0` (all container interfaces).
@@ -34,7 +34,7 @@ The manager never creates, edits, deletes, or rewrites `server.properties`.
 
 ## Configuration in server.properties
 
-Add any settings you need to the existing `/home/container/server.properties`. Do not delete the file; HidenCloud may regenerate it.
+Add the settings you need to the container's existing `server.properties`. Do not delete the file; the hosting panel may regenerate it.
 
 ```properties
 # Public listener port/address are read from the host allocation and server.properties.
@@ -66,15 +66,17 @@ anobank.manager.limbo.xmx=256M
 # Use the branch to install from during development. Change to main after PR #1 is merged.
 anobank.manager.companion.branch=feature/superpower-plugin
 
-# If TCPShield Proxy Protocol v2 is enabled on the TCPShield backend set,
-# the manager can download the current official IPv4 CIDRs automatically:
-anobank.manager.gateway.tcpshield-cidrs=https://tcpshield.com/v4/
+# Enable this only when TCPShield PROXY Protocol v2 is enabled on the backend set.
+# The Manager automatically fetches the official IPv4 CIDRs from https://tcpshield.com/v4/.
+anobank.manager.gateway.tcpshield-auto-fetch=true
+anobank.manager.gateway.tcpshield-cidrs=
 #
-# Alternatively, paste CIDRs manually, comma-separated, WITHOUT quotation marks:
+# Optional: add manually maintained trusted CIDRs, comma-separated, without quotation marks.
 # anobank.manager.gateway.tcpshield-cidrs=198.178.119.0/24,104.234.6.0/25
 #
-# Keep this property empty when TCPShield Proxy Protocol v2 is OFF.
-# An empty value rejects incoming PROXY protocol headers but permits direct clients.
+# If TCPShield PROXY Protocol v2 is OFF, disable auto-fetch and leave the CIDR list empty:
+# anobank.manager.gateway.tcpshield-auto-fetch=false
+# anobank.manager.gateway.tcpshield-cidrs=
 
 ```
 
@@ -84,9 +86,9 @@ Equivalent settings can be provided as JVM arguments, for example:
 java -Danobank.manager.companion.branch=main -jar ANOBank-PaperProxy-Manager.jar
 ```
 
-With TCPShield Proxy Protocol **OFF**, leave `anobank.manager.gateway.tcpshield-cidrs=` empty. The gateway accepts ordinary TCP and does not expect a PROXY v2 header. For traffic that passes through TCPShield without v2 metadata, the gateway cannot recover the player's original IP; it sees the TCPShield edge address. Direct-to-gateway clients still have their real socket IP.
+With TCPShield Proxy Protocol **OFF**, set `anobank.manager.gateway.tcpshield-auto-fetch=false` and leave `anobank.manager.gateway.tcpshield-cidrs=` empty. The gateway accepts ordinary TCP and does not expect a PROXY v2 header. For traffic that passes through TCPShield without v2 metadata, the gateway cannot recover the player's original IP; it sees the TCPShield edge address. Direct-to-gateway clients still have their real socket IP.
 
-If you later enable TCPShield Proxy Protocol v2, obtain the current official IPv4/IPv6 source CIDRs from TCPShield and configure them here. Peers in those CIDRs must send valid v2 TCP headers; missing or malformed headers are rejected. Untrusted sources attempting to send a PROXY header are also rejected. Do not use guessed or stale ranges.
+If you enable TCPShield PROXY Protocol v2, automatic mode fetches the official IPv4 ranges at startup. The `/v4/` endpoint does not provide IPv6 ranges; add any required IPv6 ranges manually. Trusted peers must send valid PROXYv2 TCP headers; missing or malformed headers are rejected. Untrusted sources attempting to send a PROXY header are also rejected. Do not use guessed or stale ranges.
 
 ## PaperProxy configuration
 
