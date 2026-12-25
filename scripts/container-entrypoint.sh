@@ -48,6 +48,12 @@ case "$ENABLE_DISCORD_BOT" in
 esac
 
 if [[ "$ENABLE_DISCORD_BOT" == "true" ]]; then
+  touch /tmp/anobank-discord-bot-enabled
+else
+  rm -f /tmp/anobank-discord-bot-enabled
+fi
+
+if [[ "$ENABLE_DISCORD_BOT" == "true" ]]; then
   for name in DISCORD_TOKEN DISCORD_CLIENT_ID DISCORD_GUILD_ID; do
     if [[ -z "${!name:-}" ]]; then
       echo "[anobank] ERROR: $name is required when ENABLE_DISCORD_BOT=true." >&2
