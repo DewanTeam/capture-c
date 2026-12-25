@@ -1,3 +1,1 @@
-rootProject.name = "SuperpowerPlugin"
-
-include("manager")
+rootProject.name = "ANOBankRuntime"
