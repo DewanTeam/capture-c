@@ -69,7 +69,7 @@ RUN set -eux; \
 
 COPY discord-bot/package.json discord-bot/package-lock.json /opt/anobank/discord-bot/
 RUN cd /opt/anobank/discord-bot \
-    && npm ci --omit=dev --no-audit --no-fund
+    && npm install --omit=dev --no-audit --no-fund
 
 COPY discord-bot/src /opt/anobank/discord-bot/src
 COPY docker/supervisord.conf /opt/anobank/supervisord.conf
