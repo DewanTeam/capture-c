@@ -35,15 +35,22 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: discord-bot/package-lock.json
-      - name: Install Discord bot dependencies
+      - name: Install Discord bot dependencies and normalize lockfile
         working-directory: discord-bot
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
       - name: Check Discord bot syntax
         working-directory: discord-bot
         run: npm run check
       - name: Run Discord bot tests
         working-directory: discord-bot
         run: npm test
+      - name: Upload normalized npm lockfile
+        uses: actions/upload-artifact@v7
+        with:
+          name: discord-bot-lockfile
+          path: discord-bot/package-lock.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Check and test MOTD Worker
         working-directory: motd-worker
         run: |
