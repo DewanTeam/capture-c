@@ -8,7 +8,7 @@ if ! supervisorctl -c "$SUPERVISOR" status paperproxy 2>/dev/null | grep -q 'RUN
   exit 1
 fi
 
-if [[ "${ENABLE_DISCORD_BOT:-false}" == "true" ]]; then
+if [[ -f /tmp/anobank-discord-bot-enabled ]]; then
   if ! supervisorctl -c "$SUPERVISOR" status discord-bot 2>/dev/null | grep -q 'RUNNING'; then
     echo "Discord bot is enabled but not running." >&2
     exit 1
