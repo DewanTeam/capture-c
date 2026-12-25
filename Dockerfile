@@ -81,8 +81,8 @@ COPY scripts/container-healthcheck.sh /opt/anobank/bin/healthcheck.sh
 COPY --from=plugin-builder /workspace/build/libs/SuperpowerPlugin.jar /opt/anobank/optional-plugins/SuperpowerPlugin.jar
 
 RUN set -eux; \
-    groupadd --gid 1000 container; \
-    useradd --uid 1000 --gid container --create-home --home-dir /home/container --shell /bin/bash container; \
+    groupadd container; \
+    useradd --gid container --create-home --home-dir /home/container --shell /bin/bash container; \
     install -d -o container -g container /home/container /home/container/plugins /home/container/data /home/container/logs; \
     chmod 0755 /opt/anobank/bin/*.sh; \
     chown -R root:root /opt/anobank; \
