@@ -43,7 +43,7 @@ docker run -d \
   --restart unless-stopped \
   -p 25577:25577/tcp \
   -e SERVER_PORT=25577 \
-  -e PAPERPROXY_HAPROXY_PROTOCOL=true \
+  -e PAPERPROXY_HAPROXY_PROTOCOL=false \
   -e DISCORD_TOKEN=YOUR_BOT_TOKEN \
   -e DISCORD_CLIENT_ID=YOUR_APPLICATION_ID \
   -e DISCORD_GUILD_ID=YOUR_GUILD_ID \
@@ -81,9 +81,9 @@ All settings below are environment variables. Secrets belong in the hosting pane
 |---|---|---|
 | `SERVER_PORT` | Required | Public allocation assigned by the host |
 | `PAPERPROXY_BIND_ADDRESS` | `0.0.0.0` | Interface PaperProxy listens on |
-| `PAPERPROXY_HAPROXY_PROTOCOL` | `true` | Enable HAProxy PROXY protocol v1/v2 decoding |
-| `JAVA_XMS` | `512M` | PaperProxy initial heap |
-| `JAVA_XMX` | `2048M` | PaperProxy maximum heap |
+| `PAPERPROXY_HAPROXY_PROTOCOL` | `false` | Enable HAProxy PROXY protocol v1/v2 decoding; requires upstream source-IP filtering |
+| `JAVA_XMS` | `256M` | PaperProxy initial heap |
+| `JAVA_XMX` | `1200M` | PaperProxy maximum heap |
 | `ENABLE_DISCORD_BOT` | Auto | Starts the bot when `DISCORD_TOKEN` is set; can be forced to `true` or `false` |
 | `DISCORD_TOKEN` | — | Discord bot token |
 | `DISCORD_CLIENT_ID` | — | Discord application ID |
@@ -98,26 +98,19 @@ The PaperProxy configuration file is `/home/container/velocity.toml`. On every c
 
 ### TCPShield and direct connections
 
-When `PAPERPROXY_HAPROXY_PROTOCOL=true`, PaperProxy expects incoming connections to carry a valid PROXY header. Use this when TCPShield's PROXY Protocol v2 option is enabled.
+The default is `PAPERPROXY_HAPROXY_PROTOCOL=false`. This accepts ordinary Minecraft TCP connections, including direct connections to the hosting allocation. For TCPShield traffic, turn TCPShield's external PROXY Protocol v2 option **off** as well; without PROXY metadata, PaperProxy sees the TCPShield edge IP instead of the original player IP.
 
-**Security requirement:** PaperProxy's native decoder parses the header; it does not replace the Manager's old trusted-source-CIDR gate. The public origin must be protected by the hosting provider's ingress firewall or another upstream control that restricts connections to TCPShield's current source ranges. Do not expose a PROXY-enabled origin to arbitrary direct clients: they could submit forged client-address metadata.
+To preserve original player IPs, you may set `PAPERPROXY_HAPROXY_PROTOCOL=true` and enable TCPShield PROXY Protocol v2. **Only do this when the hosting provider has an ingress firewall (or equivalent upstream ACL) restricting the public allocation to TCPShield's official source CIDRs.** PaperProxy's native decoder parses PROXYv1/v2 but does not authenticate the sender address. Without an upstream allowlist, any direct client could forge the forwarded player IP.
 
-When you need ordinary direct connections instead, set `PAPERPROXY_HAPROXY_PROTOCOL=false` and restart. TCPShield traffic without PROXY metadata will then appear to PaperProxy as coming from a TCPShield edge address rather than the real player IP.
+With PROXY mode off, players can use the ordinary direct allocation as a fallback if the TCPShield-protected domain becomes unavailable because of a bandwidth limit. This bypasses TCPShield's DDoS protection, so keep the direct address private and share it only when necessary. With PROXY mode on, headerless direct joins do not work.
 
-The same listener cannot simultaneously require PROXY headers for TCPShield and accept ordinary headerless clients. This design intentionally removes the custom multiplexer; direct fallback therefore requires switching the setting or using a separately designed listener.
+This design intentionally removes the custom multiplexer. One listener cannot safely accept both PROXYv2 TCPShield connections and ordinary headerless direct connections at the same time.
 
 ### Memory
 
 The default PaperProxy heap is 2 GiB. The Discord bot also consumes memory, and Java needs additional native/metaspace/thread memory outside `-Xmx`.
 
-For a 2 GiB container, start with a lower setting such as:
-
-```text
-JAVA_XMS=256M
-JAVA_XMX=1200M
-```
-
-Monitor actual container memory before increasing it. Both programs share the same CPU, RAM and storage limit.
+The default is `JAVA_XMS=256M` and `JAVA_XMX=1200M`, intended as a conservative starting point for a 2 GiB container running both PaperProxy and Node.js. Monitor actual container memory before increasing it. Both programs share the same CPU, RAM and storage limit.
 
 ## Discord bot
 
