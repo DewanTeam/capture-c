@@ -1,36 +1,31 @@
-name: SuperpowerPlugin CI, Release and Deploy
+name: ANOBank Runtime CI, Image and Release
 
 on:
   push:
     branches:
       - main
-      - feature/superpower-plugin
-      - chore/finish-superpower-implementation
   pull_request:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      deploy_sftp:
-        description: "Deploy the tested plugin JAR to the configured SFTP target."
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
+  packages: write
 
 concurrency:
-  group: superpower-build-${{ github.workflow }}-${{ github.ref }}
+  group: anobank-runtime-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE_NAME: ghcr.io/dewanteam/capture-c
+  PAPERPROXY_VERSION: 1.2.6-BETA
+  PAPERPROXY_SHA256: 91cab91db3456878fc8206d773e5ba0b332527ef91f78a1188c3966cdd353f7f
+
 jobs:
-  verify-discord-bot:
-    name: Verify ANOBank Discord bot
+  verify-node:
+    name: Verify Discord bot and MOTD Worker
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: discord-bot
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -38,20 +33,32 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '22'
-      - name: Install bot dependencies
+          cache: npm
+          cache-dependency-path: discord-bot/package-lock.json
+      - name: Install Discord bot dependencies and normalize lockfile
+        working-directory: discord-bot
         run: npm install --no-audit --no-fund
-      - name: Check JavaScript syntax
+      - name: Check Discord bot syntax
+        working-directory: discord-bot
         run: npm run check
-      - name: Run bot storage tests
+      - name: Run Discord bot tests
+        working-directory: discord-bot
         run: npm test
-      - name: Check Worker JavaScript syntax and tests
+      - name: Upload normalized npm lockfile
+        uses: actions/upload-artifact@v7
+        with:
+          name: discord-bot-lockfile
+          path: discord-bot/package-lock.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Check and test MOTD Worker
         working-directory: motd-worker
         run: |
           node --check src/index.js
           node --test test/*.test.js
 
-  build:
-    name: Build with Java 25 and Gradle Wrapper
+  build-plugin:
+    name: Build optional SuperpowerPlugin with Java 25
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -62,52 +69,21 @@ jobs:
           distribution: temurin
           java-version: '25.0.5.1+2'
           cache: gradle
-      - name: Set up Gradle for wrapper bootstrap
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.9.2'
-      - name: Generate the real Gradle Wrapper when missing
-        shell: bash
+      - name: Verify wrapper and build
         run: |
-          if [ ! -s gradlew ] || [ ! -s gradlew.bat ] || [ ! -s gradle/wrapper/gradle-wrapper.jar ] || [ ! -s gradle/wrapper/gradle-wrapper.properties ]; then
-            gradle wrapper --gradle-version 9.9.2 --distribution-type bin
-          fi
-          chmod +x gradlew
-          test -s gradlew
-          test -s gradlew.bat
-          test -s gradle/wrapper/gradle-wrapper.jar
-          test -s gradle/wrapper/gradle-wrapper.properties
-      - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v6
-      - name: Verify Java and Gradle Wrapper versions
-        run: |
-          java -version
-          javac -version
-          ./gradlew --version
-      - name: Build plugin
-        run: ./gradlew --no-daemon clean build
-      - name: Upload plugin JAR artifact
+          chmod +x ./gradlew
+          ./gradlew --no-daemon clean build
+      - name: Upload optional plugin JAR
         uses: actions/upload-artifact@v7
         with:
           name: SuperpowerPlugin
-          path: |
-            build/libs/SuperpowerPlugin.jar
-            manager/build/libs/ANOBank-PaperProxy-Manager.jar
+          path: build/libs/SuperpowerPlugin.jar
           if-no-files-found: error
           retention-days: 14
-      - name: Commit generated Gradle Wrapper to the branch
-        if: github.event_name == 'push' && github.actor != 'github-actions[bot]'
-        shell: bash
-        run: |
-          git add -- gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
-          if git diff --cached --quiet; then
-            echo "Gradle Wrapper is already committed."
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "build: add Gradle Wrapper 9.9.2 [skip ci]"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
 
   build-resource-pack:
     name: Build and validate merged BushSMP resource pack
@@ -150,20 +126,56 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-and-deploy:
-    name: Publish GitHub Release and deploy over SFTP
-    needs: [build, verify-discord-bot, build-resource-pack]
+  publish-image:
+    name: Build and publish Docker image
+    needs: [verify-node, build-plugin]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+            type=sha,prefix=sha-
+      - name: Build (and publish on main)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PAPERPROXY_VERSION=${{ env.PAPERPROXY_VERSION }}
+            PAPERPROXY_SHA256=${{ env.PAPERPROXY_SHA256 }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-release:
+    name: Publish rolling GitHub Release
+    needs: [verify-node, build-plugin, build-resource-pack, publish-image]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    env:
-      SFTP_HOST: ${{ secrets.SFTP_HOST }}
     steps:
-      - name: Download the tested JARs
+      - name: Download optional plugin JAR
         uses: actions/download-artifact@v8
         with:
           name: SuperpowerPlugin
           path: dist
-      - name: Download merged BushSMP resource pack
+      - name: Download merged resource pack
         uses: actions/download-artifact@v8
         with:
           name: bushsmp-resource-pack
@@ -174,34 +186,13 @@ jobs:
           tag_name: latest
           name: Latest Build
           body: |
-            SuperpowerPlugin v1.2.0 and ANOBank PaperProxy Manager.
-            bushsmp.zip is the merged BushSMP resource pack, including the 256x256 pack icon and NoteBlockAPI Instruments assets.
+            ANOBank Runtime: PaperProxy + Node.js Discord bot container.
+            Docker image: ghcr.io/dewanteam/capture-c:latest
+            SuperpowerPlugin.jar remains an optional add-on.
+            bushsmp.zip is the merged BushSMP resource pack.
           files: |
-            dist/build/libs/SuperpowerPlugin.jar
-            dist/manager/build/libs/ANOBank-PaperProxy-Manager.jar
+            dist/SuperpowerPlugin.jar
             dist/bushsmp.zip
             dist/bushsmp.sha1
           overwrite_files: true
           make_latest: true
-      - name: Deploy plugin JAR to Purpur server over SFTP
-        if: github.event_name == 'workflow_dispatch' && inputs.deploy_sftp == true && env.SFTP_HOST != ''
-        env:
-          SFTP_HOST: ${{ secrets.SFTP_HOST }}
-          SFTP_PORT: ${{ secrets.SFTP_PORT }}
-          SFTP_USER: ${{ secrets.SFTP_USER }}
-          SFTP_PASS: ${{ secrets.SFTP_PASS }}
-          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y lftp
-          PORT="${SFTP_PORT:-22}"
-          TARGET="${SFTP_TARGET_DIR:-/plugins}"
-          lftp -u "$SFTP_USER","$SFTP_PASS" -p "$PORT" "sftp://$SFTP_HOST" <<EOF
-          set cmd:fail-exit yes
-          set sftp:auto-confirm yes
-          mkdir -p "$TARGET"
-          cd "$TARGET"
-          put "dist/build/libs/SuperpowerPlugin.jar" -o "SuperpowerPlugin.jar"
-          bye
-          EOF
