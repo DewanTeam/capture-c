@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Falix exposes the allocation as PORT; other panels may use SERVER_PORT.
+SERVER_PORT="${SERVER_PORT:-${PORT:-}}"
+
 if [[ -z "${SERVER_PORT:-}" ]]; then
   echo "[anobank] ERROR: SERVER_PORT is required; set it to the hosting panel's allocated TCP port." >&2
   exit 64
