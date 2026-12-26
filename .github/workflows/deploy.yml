@@ -129,6 +129,8 @@ jobs:
           curl --fail --location --retry 3 --output pack-input/bushsmp-base.zip "https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp.zip"
           curl --fail --location --retry 3 --output pack-input/logo.png "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/assets/logo/logo.png"
           curl --fail --location --retry 3 --output pack-input/Instruments.zip "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/Instruments.zip"
+          curl --fail --location --retry 3 --output pack-input/from-the-fog.zip "https://github.com/LunarEclipseStudios/From-The-Fog/releases/download/v1.11.4-26.4/From-The-Fog-Data-Resource-Pack-26.4-v1.11.4.zip"
+          curl --fail --location --retry 3 --output pack-input/from-the-fog-LICENSE "https://raw.githubusercontent.com/LunarEclipseStudios/From-The-Fog/dc57eb2483ccbf825c7c22dd0eb320084c077659/LICENSE.md"
           curl --fail --location --retry 3 --output pack-input/website-LICENSE "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/LICENSE"
           curl --fail --location --retry 3 --output pack-input/noteblock-LICENSE "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/LICENSE"
       - name: Merge and validate resource pack
@@ -137,6 +139,8 @@ jobs:
             --base pack-input/bushsmp-base.zip \
             --logo pack-input/logo.png \
             --instruments pack-input/Instruments.zip \
+            --from-the-fog pack-input/from-the-fog.zip \
+            --from-the-fog-license pack-input/from-the-fog-LICENSE \
             --website-license pack-input/website-LICENSE \
             --noteblock-license pack-input/noteblock-LICENSE \
             --output dist/bushsmp.zip
@@ -175,7 +179,7 @@ jobs:
           name: Latest Build
           body: |
             SuperpowerPlugin v1.2.0 and ANOBank PaperProxy Manager.
-            bushsmp.zip is the merged BushSMP resource pack, including the 256x256 pack icon and NoteBlockAPI Instruments assets.
+            bushsmp.zip is the merged BushSMP resource pack, including the 256x256 pack icon, NoteBlockAPI Instruments assets, and From The Fog v1.11.4-26.4 resource assets only. From The Fog datapack files remain separate; licence and attribution are included in the pack.
           files: |
             dist/build/libs/SuperpowerPlugin.jar
             dist/manager/build/libs/ANOBank-PaperProxy-Manager.jar
