@@ -166,7 +166,7 @@ jobs:
           name: bushsmp-resource-pack
           path: pack-input/clean-baseline
           run-id: 50746712668
-          github-token: \${{ github.token }}
+          github-token: ${{ github.token }}
       - name: Remove From The Fog assets and calculate SHA-1
         run: |
           python scripts/build_bushsmp_pack.py \
