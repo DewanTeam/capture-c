@@ -111,7 +111,7 @@ jobs:
           fi
 
   build-resource-pack:
-    name: Build and validate merged BushSMP resource pack
+    name: Remove From The Fog assets and validate BushSMP resource pack
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -120,34 +120,60 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install image processing dependency
-        run: python -m pip install --disable-pip-version-check pillow
-      - name: Download clean pre-From-The-Fog BushSMP baseline
-        uses: actions/download-artifact@v8
-        with:
-          name: bushsmp-resource-pack
-          path: pack-input/clean-baseline
-          run-id: 50618753700
-          github-token: ${{ github.token }}
-      - name: Download source packs and licence files
+      - name: Download current rolling-release pack
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p pack-input
-          curl --fail --location --retry 3 --output pack-input/logo.png "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/assets/logo/logo.png"
-          curl --fail --location --retry 3 --output pack-input/Instruments.zip "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/Instruments.zip"
-          curl --fail --location --retry 3 --output pack-input/website-LICENSE "https://raw.githubusercontent.com/ganeshbistakaji/BushSMP-Website/main/LICENSE"
-          curl --fail --location --retry 3 --output pack-input/noteblock-LICENSE "https://raw.githubusercontent.com/koca2000/NoteBlockAPI/master/LICENSE"
-      - name: Merge and validate resource pack
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 2 --retry-max-time 180 --connect-timeout 20 \
+            --output pack-input/current-latest.zip \
+            "https://github.com/DewanTeam/capture-c/releases/download/latest/bushsmp.zip"
+      - name: Check whether the current pack contains From The Fog resources
+        id: pack-check
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import zipfile
+
+          path = "pack-input/current-latest.zip"
+          with zipfile.ZipFile(path) as archive:
+              names = [name.casefold() for name in archive.namelist()]
+          markers = (
+              "assets/lunareclipse.watching/",
+              "from-the-fog",
+              "_ftf.",
+              "assets/minecraft/atlases/blocks.json",
+              "assets/minecraft/shaders/core/item.fsh",
+              "assets/minecraft/shaders/core/item_old.fsh",
+              "assets/minecraft/sounds/entity/armorstand/break1.ogg",
+              "assets/minecraft/sounds/entity/armorstand/break2.ogg",
+              "assets/minecraft/sounds/entity/armorstand/break3.ogg",
+              "assets/minecraft/sounds/entity/armorstand/break4.ogg",
+              "assets/minecraft/textures/gui/title/background/panorama_3.png",
+              "assets/minecraft/textures/particle/glint.png",
+          )
+          found = [name for name in names if any(marker in name for marker in markers)]
+          needs_baseline = bool(found)
+          print(f"From The Fog files detected: {len(found)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"needs_clean_baseline={'true' if needs_baseline else 'false'}\n")
+          PY
+      - name: Download verified pre-FTF baseline (one-time cleanup fallback)
+        if: steps.pack-check.outputs.needs_clean_baseline == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: bushsmp-resource-pack
+          path: pack-input/clean-baseline
+          run-id: 50746712668
+          github-token: \${{ github.token }}
+      - name: Remove From The Fog assets and calculate SHA-1
         run: |
           python scripts/build_bushsmp_pack.py \
-            --base pack-input/clean-baseline/bushsmp.zip \
-            --logo pack-input/logo.png \
-            --instruments pack-input/Instruments.zip \
-            --website-license pack-input/website-LICENSE \
-            --noteblock-license pack-input/noteblock-LICENSE \
+            --current pack-input/current-latest.zip \
+            --clean-baseline pack-input/clean-baseline/bushsmp.zip \
             --output dist/bushsmp.zip
-      - name: Upload merged pack artifact
+      - name: Upload cleaned BushSMP pack artifact
         uses: actions/upload-artifact@v7
         with:
           name: bushsmp-resource-pack
@@ -156,7 +182,6 @@ jobs:
             dist/bushsmp.sha1
           if-no-files-found: error
           retention-days: 14
-
   publish-and-deploy:
     name: Publish GitHub Release and deploy over SFTP
     needs: [build, verify-discord-bot, build-resource-pack]
