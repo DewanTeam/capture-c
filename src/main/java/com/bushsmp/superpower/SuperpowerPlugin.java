@@ -121,6 +121,16 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
             }
         }
 
+        boolean assassinDeathMessagesActive = getConfig().getBoolean("modules.assassin-death-messages.enabled", false);
+        if (assassinDeathMessagesActive) {
+            try {
+                new AssassinDeathMessageModule(this);
+                getLogger().info("Anonymous assassin death messages enabled.");
+            } catch (RuntimeException exception) {
+                getLogger().severe("Anonymous assassin death messages could not start: " + exception.getMessage());
+            }
+        }
+
         boolean requested = getConfig().getBoolean("modules.superpowers.enabled", false);
         boolean hasPowerEntries = hasEnabledEntries("superpowers");
         boolean hasRankEntries = hasEnabledEntries("ranks");
@@ -176,6 +186,7 @@ public final class SuperpowerPlugin extends JavaPlugin implements Listener {
         getLogger().info("SuperpowerPlugin backend enabled. Family routing="
                 + getConfig().getBoolean("modules.family-routing.enabled", false)
                 + ", NeoCityFilter=" + getConfig().getBoolean("modules.neocity-filter.enabled", false)
+                + ", AssassinDeathMessages=" + assassinDeathMessagesActive
                 + ", Superpower=" + powersActive + ", RankShop=" + ranksActive + ".");
     }
 

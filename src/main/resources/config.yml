@@ -21,6 +21,8 @@ modules:
     enabled: false
   neocity-filter:
     enabled: false
+  assassin-death-messages:
+    enabled: false
   superpowers:
     enabled: false
 

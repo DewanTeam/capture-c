@@ -64,6 +64,20 @@ If no valid origin cookie arrives, the proxy preserves its normal initial server
 
 The module and filter are disabled by default. Enable modules.neocity-filter.enabled and chat-filter.enabled, then set chat-filter.target and chat-filter.replacement. This is the lightweight chat text replacement only; the previous Redis ticket handoff and Bedrock auto-login feature are not automatically enabled.
 
+## Optional anonymous assassin death messages
+
+Enable this module on the backend where the feature should apply:
+
+```yaml
+modules:
+  assassin-death-messages:
+    enabled: true
+```
+
+When a player is killed by another player who was invisible when they dealt the damage, the public and death-screen messages become `<victim> was killed by an assassin`. Normal Minecraft death messages are left unchanged for visible attackers. Player-owned projectiles are attributed to their shooter.
+
+The module is independent of Vault, LuckPerms, CommandAPI, and the Superpowers/RankShop modules. It is disabled by default so other backends using the universal JAR are not changed unintentionally.
+
 ## Optional Superpowers and RankShop
 
 The generated default config intentionally contains no power catalogue or rank catalogue. This prevents installing the universal plugin on partner backends from activating Superpowers accidentally.
