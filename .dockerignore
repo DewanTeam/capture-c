@@ -1,0 +1,17 @@
+.git
+.github
+.gradle
+build
+manager
+dist
+pack-input
+motd-worker
+discord-bot/node_modules
+discord-bot/data
+discord-bot/.env
+**/.env
+**/.dev.vars
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal
+**/node_modules

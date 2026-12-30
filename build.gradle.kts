@@ -29,14 +29,14 @@ dependencies {
     // Paper/Purpur backend entrypoint.
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
 
-    // Optional APIs: the plugin's routing/filter modules do not require these at runtime.
+    // Optional APIs: the routing/filter modules do not require these at runtime.
     compileOnly("com.github.MilkBowl:VaultAPI:1.7.1") {
         exclude(group = "org.bukkit")
     }
     compileOnly("net.luckperms:api:5.5")
     compileOnly("dev.jorel:commandapi-paper-core:12.1.0")
 
-    // PaperProxy companion entrypoint (Velocity 3.4 API baseline).
+    // PaperProxy companion entrypoint.
     compileOnly("com.velocitypowered:velocity-api:3.4.0-SNAPSHOT")
     annotationProcessor("com.velocitypowered:velocity-api:3.4.0-SNAPSHOT")
 }
@@ -54,12 +54,4 @@ tasks.named<Jar>("jar") {
             "Implementation-Version" to project.version
         )
     }
-}
-
-tasks.named("clean") {
-    dependsOn(":manager:clean")
-}
-
-tasks.named("build") {
-    dependsOn(":manager:build")
 }
