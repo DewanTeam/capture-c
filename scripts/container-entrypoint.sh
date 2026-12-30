@@ -79,9 +79,17 @@ export JAVA_XMS JAVA_XMX ENABLE_DISCORD_BOT INSTALL_SUPERPOWER_PLUGIN ANOBANK_DB
 mkdir -p /home/container/plugins /home/container/data /home/container/logs
 
 CONFIG=/home/container/velocity.toml
+LEGACY_CONFIG=/home/container/paperproxy/velocity.toml
 if [[ ! -f "$CONFIG" ]]; then
-  cp /opt/anobank/default-velocity.toml "$CONFIG"
-  echo "[anobank] Created velocity.toml from the pinned PaperProxy defaults."
+  if [[ -f "$LEGACY_CONFIG" ]]; then
+    cp "$LEGACY_CONFIG" "$CONFIG"
+    chmod u+rw "$CONFIG"
+    echo "[anobank] Migrated the existing PaperProxy config from paperproxy/velocity.toml."
+    echo "[anobank] The original legacy config was preserved."
+  else
+    cp /opt/anobank/default-velocity.toml "$CONFIG"
+    echo "[anobank] Created velocity.toml from the pinned PaperProxy defaults."
+  fi
 fi
 
 # The public allocation and PROXY protocol mode are controlled by host environment variables.

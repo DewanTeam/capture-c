@@ -71,7 +71,7 @@ Set the startup command to:
 
 Make sure the allocated Minecraft port is exposed to the container and supplied as `SERVER_PORT`. The image does not require a custom Java egg, but the provider must allow the custom Docker image, its startup command and the required TCP allocation.
 
-The GHCR package may need its visibility changed to **Public** once after its first successful publish before hosts without registry credentials can pull it.
+The GHCR package is intended to remain **Private**. Configure the hosting provider's private-registry credentials with a token that has `read:packages` access before pulling the image. Do not publish the package publicly unless anonymous pulls are intentionally desired.
 
 ## Configuration
 

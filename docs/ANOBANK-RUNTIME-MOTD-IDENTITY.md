@@ -1,6 +1,8 @@
-# ANOBank runtime, moderation, and player identity decisions
+# Historical ANOBank runtime, moderation, and player identity decisions
 
-## Runtime layout for the 2 GB host
+> **Historical architecture note:** The runtime and Limbo lifecycle section below describes the retired ANOBank Manager design. It is not the current deployment guide. The current Docker runtime runs PaperProxy and the Node.js Discord bot directly; it does not use the Manager or Limbo. Follow the repository [README](../README.md) for current deployment instructions.
+
+## Historical Manager runtime layout (superseded)
 
 Keep ANOBank Manager as the host process and PaperProxy/Limbo as separately managed processes for now. PaperProxy and Limbo are not currently lifecycle-safe libraries: they own console loops, shutdown hooks, and process-exit paths. A classloader boundary does not catch `System.exit`, and a bytecode guard alone does not replace their startup/shutdown APIs.
 
