@@ -74,7 +74,7 @@ modules:
     enabled: true
 ```
 
-When a player is killed by another player who was invisible when they dealt the damage, the public death message becomes `<victim> was killed by an assassin using <item>`. The same anonymous message is used on the death screen. The attacker's held item name is shown (including a custom item name); an empty main hand is shown as `their fists`. Normal Minecraft death messages are left unchanged for visible attackers. Player-owned projectiles are attributed to their shooter.
+When a player is killed by another player who was invisible when they dealt the damage, the public and death-screen messages become `<victim> was killed by an assassin`. Normal Minecraft death messages are left unchanged for visible attackers. Player-owned projectiles are attributed to their shooter.
 
 The module is independent of Vault, LuckPerms, CommandAPI, and the Superpowers/RankShop modules. It is disabled by default so other backends using the universal JAR are not changed unintentionally.
 
