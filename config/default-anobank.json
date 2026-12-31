@@ -1,0 +1,32 @@
+{
+  "discord": {
+    "enabled": false,
+    "clientId": "",
+    "guildId": ""
+  },
+  "database": {
+    "path": "/home/container/data/anobank.sqlite"
+  },
+  "motd": {
+    "workerUrl": "",
+    "moderatorRoleIds": [],
+    "submissionCooldownMs": 3600000,
+    "approvalUpvotes": 5
+  },
+  "starboard": {
+    "threshold": 3,
+    "emoji": "⭐",
+    "sourceChannelIds": ["1129744809259712616"]
+  },
+  "paperproxy": {
+    "bindAddress": "0.0.0.0",
+    "haproxyProtocol": false
+  },
+  "java": {
+    "xms": "256M",
+    "xmx": "1200M"
+  },
+  "plugins": {
+    "installSuperpowerPlugin": false
+  }
+}

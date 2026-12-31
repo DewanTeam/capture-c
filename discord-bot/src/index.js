@@ -19,33 +19,25 @@ import {
 } from "discord.js";
 import { Store } from "./store.js";
 import { ModerationClient } from "./moderation.js";
+import { loadConfig } from "./config.js";
 
-const required = ["DISCORD_TOKEN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID"];
-for (const name of required) {
-  if (!process.env[name]) throw new Error(`Missing required environment variable: ${name}`);
-}
-const GUILD_ID = process.env.DISCORD_GUILD_ID;
-const DB_PATH = process.env.ANOBANK_DB_PATH || "./data/anobank.sqlite";
-const COOLDOWN_MS = boundedInt(process.env.MOTD_SUBMISSION_COOLDOWN_MS, 3_600_000, 0, 30 * 86_400_000);
-const APPROVAL_UPVOTES = boundedInt(process.env.MOTD_APPROVAL_UPVOTES, 5, 1, 1000);
-const STARBOARD_THRESHOLD = boundedInt(process.env.STARBOARD_THRESHOLD, 3, 1, 1000);
-const STARBOARD_EMOJI = process.env.STARBOARD_EMOJI || "⭐";
-const SOURCE_CHANNEL_IDS = new Set(
-  (process.env.STARBOARD_SOURCE_CHANNEL_IDS || "1129744809259712616")
-    .split(",").map(value => value.trim()).filter(Boolean)
-);
-const MODERATOR_ROLE_IDS = new Set(
-  (process.env.MODERATOR_ROLE_IDS || "").split(",").map(value => value.trim()).filter(Boolean)
-);
+const CONFIG = loadConfig();
+if (!CONFIG.discord.enabled) throw new Error("Discord bot is disabled in config/anobank.json.");
+const BOT_TOKEN = process.env.DISCORD_TOKEN;
+if (!BOT_TOKEN) throw new Error("Missing required secret environment variable: DISCORD_TOKEN");
 
-function boundedInt(raw, fallback, min, max) {
-  const value = Number(raw);
-  return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
-}
+const GUILD_ID = CONFIG.discord.guildId;
+const DB_PATH = CONFIG.database.path;
+const COOLDOWN_MS = CONFIG.motd.submissionCooldownMs;
+const APPROVAL_UPVOTES = CONFIG.motd.approvalUpvotes;
+const STARBOARD_THRESHOLD = CONFIG.starboard.threshold;
+const STARBOARD_EMOJI = CONFIG.starboard.emoji;
+const SOURCE_CHANNEL_IDS = new Set(CONFIG.starboard.sourceChannelIds);
+const MODERATOR_ROLE_IDS = new Set(CONFIG.motd.moderatorRoleIds);
 
 const store = new Store(DB_PATH);
 const moderation = new ModerationClient({
-  baseUrl: process.env.MOTD_WORKER_URL,
+  baseUrl: CONFIG.motd.workerUrl,
   moderationToken: process.env.MOTD_WORKER_TOKEN,
   publishToken: process.env.MOTD_PUBLISH_TOKEN
 });
@@ -70,8 +62,8 @@ const commands = [
 ];
 
 async function registerCommands() {
-  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-  await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, GUILD_ID), { body: commands });
+  const rest = new REST({ version: "10" }).setToken(BOT_TOKEN);
+  await rest.put(Routes.applicationGuildCommands(CONFIG.discord.clientId, GUILD_ID), { body: commands });
 }
 
 async function isModerator(interaction) {
@@ -620,7 +612,7 @@ async function shutdown() {
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 
-client.login(process.env.DISCORD_TOKEN).catch(error => {
+client.login(BOT_TOKEN).catch(error => {
   console.error("Discord login failed:", error);
   process.exitCode = 1;
 });

@@ -1,82 +1,44 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Falix exposes the allocation as PORT; other panels may use SERVER_PORT.
-SERVER_PORT="${SERVER_PORT:-${PORT:-}}"
-
-if [[ -z "${SERVER_PORT:-}" ]]; then
-  echo "[anobank] ERROR: SERVER_PORT is required; set it to the hosting panel's allocated TCP port." >&2
+# Falix supplies the allocation as PORT; other panels may use SERVER_PORT.
+SERVER_PORT="$(printenv SERVER_PORT || printenv PORT || true)"
+if [[ -z "$SERVER_PORT" ]]; then
+  echo "[anobank] ERROR: Falix did not provide PORT and SERVER_PORT is not set." >&2
   exit 64
 fi
-
 if ! [[ "$SERVER_PORT" =~ ^[0-9]{1,5}$ ]] || (( SERVER_PORT < 1 || SERVER_PORT > 65535 )); then
-  echo "[anobank] ERROR: SERVER_PORT must be an integer from 1 to 65535." >&2
+  echo "[anobank] ERROR: PORT must be an integer from 1 to 65535." >&2
   exit 64
 fi
 
-PAPERPROXY_BIND_ADDRESS="${PAPERPROXY_BIND_ADDRESS:-0.0.0.0}"
-if ! [[ "$PAPERPROXY_BIND_ADDRESS" =~ ^[0-9A-Fa-f:.]+$ ]]; then
-  echo "[anobank] ERROR: PAPERPROXY_BIND_ADDRESS must be an IP literal." >&2
-  exit 64
+mkdir -p /home/container/config /home/container/plugins /home/container/data /home/container/logs
+CONFIG_FILE=/home/container/config/anobank.json
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  cp /opt/anobank/default-anobank.json "$CONFIG_FILE"
+  echo "[anobank] Created /home/container/config/anobank.json."
+  echo "[anobank] Edit that file to configure the bot and runtime options."
 fi
 
-PAPERPROXY_HAPROXY_PROTOCOL="${PAPERPROXY_HAPROXY_PROTOCOL:-false}"
-case "$PAPERPROXY_HAPROXY_PROTOCOL" in
-  true|false) ;;
-  *)
-    echo "[anobank] ERROR: PAPERPROXY_HAPROXY_PROTOCOL must be 'true' or 'false'." >&2
-    exit 64
-    ;;
-esac
+CONFIG_OUTPUT="$(mktemp)"
+if ! node /opt/anobank/bin/read-runtime-config.mjs "$CONFIG_FILE" > "$CONFIG_OUTPUT"; then
+  rm -f "$CONFIG_OUTPUT"
+  exit 78
+fi
+IFS=$'\t' read -r PAPERPROXY_BIND_ADDRESS PAPERPROXY_HAPROXY_PROTOCOL JAVA_XMS JAVA_XMX ENABLE_DISCORD_BOT INSTALL_SUPERPOWER_PLUGIN ANOBANK_DB_PATH < "$CONFIG_OUTPUT"
+rm -f "$CONFIG_OUTPUT"
 
-JAVA_XMS="${JAVA_XMS:-256M}"
-JAVA_XMX="${JAVA_XMX:-1200M}"
-ENABLE_DISCORD_BOT="${ENABLE_DISCORD_BOT:-auto}"
-INSTALL_SUPERPOWER_PLUGIN="${INSTALL_SUPERPOWER_PLUGIN:-false}"
-ANOBANK_DB_PATH="${ANOBANK_DB_PATH:-/home/container/data/anobank.sqlite}"
-
-case "$ENABLE_DISCORD_BOT" in
-  auto)
-    if [[ -n "${DISCORD_TOKEN:-}" ]]; then
-      ENABLE_DISCORD_BOT=true
-    else
-      ENABLE_DISCORD_BOT=false
-    fi
-    ;;
-  true|false) ;;
-  *)
-    echo "[anobank] ERROR: ENABLE_DISCORD_BOT must be 'auto', 'true' or 'false'." >&2
-    exit 64
-    ;;
-esac
-
-if [[ "$ENABLE_DISCORD_BOT" == "true" ]]; then
-  touch /tmp/anobank-discord-bot-enabled
-else
-  rm -f /tmp/anobank-discord-bot-enabled
+if [[ -z "$PAPERPROXY_BIND_ADDRESS" || -z "$PAPERPROXY_HAPROXY_PROTOCOL" ||
+      -z "$JAVA_XMS" || -z "$JAVA_XMX" || -z "$ENABLE_DISCORD_BOT" ||
+      -z "$INSTALL_SUPERPOWER_PLUGIN" || -z "$ANOBANK_DB_PATH" ]]; then
+  echo "[anobank] ERROR: Could not read all settings from anobank.json." >&2
+  exit 78
 fi
 
-if [[ "$ENABLE_DISCORD_BOT" == "true" ]]; then
-  for name in DISCORD_TOKEN DISCORD_CLIENT_ID DISCORD_GUILD_ID; do
-    if [[ -z "${!name:-}" ]]; then
-      echo "[anobank] ERROR: $name is required when ENABLE_DISCORD_BOT=true." >&2
-      exit 64
-    fi
-  done
-fi
-
-case "$INSTALL_SUPERPOWER_PLUGIN" in
-  true|false) ;;
-  *)
-    echo "[anobank] ERROR: INSTALL_SUPERPOWER_PLUGIN must be 'true' or 'false'." >&2
-    exit 64
-    ;;
-esac
-
+ANOBANK_CONFIG_FILE="$CONFIG_FILE"
 export SERVER_PORT PAPERPROXY_BIND_ADDRESS PAPERPROXY_HAPROXY_PROTOCOL
 export JAVA_XMS JAVA_XMX ENABLE_DISCORD_BOT INSTALL_SUPERPOWER_PLUGIN ANOBANK_DB_PATH
-
-mkdir -p /home/container/plugins /home/container/data /home/container/logs
+export ANOBANK_CONFIG_FILE
 
 CONFIG=/home/container/velocity.toml
 LEGACY_CONFIG=/home/container/paperproxy/velocity.toml
@@ -92,7 +54,7 @@ if [[ ! -f "$CONFIG" ]]; then
   fi
 fi
 
-# The public allocation and PROXY protocol mode are controlled by host environment variables.
+# The host allocation is supplied by Falix; non-secret tuning lives in anobank.json.
 sed -i -E \
   "s|^[[:space:]]*bind[[:space:]]*=.*$|bind = \"$PAPERPROXY_BIND_ADDRESS:$SERVER_PORT\"|" \
   "$CONFIG"
@@ -121,6 +83,7 @@ fi
 echo "[anobank] PaperProxy will bind to $PAPERPROXY_BIND_ADDRESS:$SERVER_PORT."
 echo "[anobank] HAProxy PROXY protocol: $PAPERPROXY_HAPROXY_PROTOCOL."
 echo "[anobank] Discord bot enabled: $ENABLE_DISCORD_BOT."
+echo "[anobank] Persistent config: $CONFIG_FILE."
 echo "[anobank] Persistent data directory: /home/container."
 
 exec /usr/bin/supervisord -n -c /opt/anobank/supervisord.conf

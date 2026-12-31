@@ -41,7 +41,9 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Check Discord bot syntax
         working-directory: discord-bot
-        run: npm run check
+        run: |
+          npm run check
+          node --check ../scripts/read-runtime-config.mjs
       - name: Run Discord bot tests
         working-directory: discord-bot
         run: npm test

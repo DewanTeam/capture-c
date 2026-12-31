@@ -72,8 +72,10 @@ RUN cd /opt/anobank/discord-bot \
     && npm install --omit=dev --no-audit --no-fund
 
 COPY discord-bot/src /opt/anobank/discord-bot/src
+COPY config/default-anobank.json /opt/anobank/default-anobank.json
 COPY docker/supervisord.conf /opt/anobank/supervisord.conf
 COPY scripts/container-entrypoint.sh /opt/anobank/bin/entrypoint.sh
+COPY scripts/read-runtime-config.mjs /opt/anobank/bin/read-runtime-config.mjs
 COPY scripts/start-paperproxy.sh /opt/anobank/bin/start-paperproxy.sh
 COPY scripts/start-discord-bot.sh /opt/anobank/bin/start-discord-bot.sh
 COPY scripts/container-healthcheck.sh /opt/anobank/bin/healthcheck.sh
